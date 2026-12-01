@@ -73,8 +73,8 @@ pub fn is_on_path(command: &str) -> bool {
 /// it runs, together with [`JAVA_NONREPARENTING`].
 ///
 /// On the shared bus this also starts the systemd graphical session (see
-/// [`start_session_target`]). [`end_session`] undoes what the returned
-/// [`SessionExport`] says was done when rustwm exits.
+/// [`start_session_target`]). Dropping the returned [`SessionExport`] when
+/// rustwm exits undoes what it records.
 pub fn export_to_dbus(
     wayland_display: &OsStr,
     x_display: Option<&str>,
@@ -114,8 +114,8 @@ pub fn export_to_dbus(
     export
 }
 
-/// What [`export_to_dbus`] changed outside rustwm, for [`end_session`] to
-/// undo.
+/// What [`export_to_dbus`] changed outside rustwm. Dropping it undoes that,
+/// so it also happens when rustwm panics.
 #[derive(Debug, Default)]
 pub struct SessionExport {
     /// The systemd graphical session was started.
@@ -124,8 +124,6 @@ pub struct SessionExport {
     pub java_hint_in_systemd: bool,
 }
 
-/// Undoes [`export_to_dbus`] when rustwm exits.
-///
 /// The systemd user manager can outlive rustwm (a text console login, or
 /// GNOME logged in next to it), so the Java variable rustwm set is taken out
 /// of its environment. The other variables are left: every desktop sets its
@@ -133,12 +131,16 @@ pub struct SessionExport {
 /// none sets this one, so it would otherwise reach Java apps under a window
 /// manager that does reparent. It goes first because stopping the target
 /// waits for the session's services, and logind may kill rustwm meanwhile.
-pub fn end_session(export: &SessionExport) {
-    if export.java_hint_in_systemd {
-        systemctl(&["unset-environment", JAVA_NONREPARENTING]);
-    }
-    if export.graphical_session {
-        stop_session_target();
+/// A value the user set in the manager by hand before rustwm overwrote it is
+/// not restored.
+impl Drop for SessionExport {
+    fn drop(&mut self) {
+        if self.java_hint_in_systemd {
+            systemctl(&["unset-environment", JAVA_NONREPARENTING]);
+        }
+        if self.graphical_session {
+            stop_session_target();
+        }
     }
 }
 
