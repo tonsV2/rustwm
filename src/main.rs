@@ -110,8 +110,7 @@ fn main() -> anyhow::Result<()> {
     // once the event loop runs.
     state.xwayland = xwayland::Satellite::start(&state.socket_name);
     let x_display = state.xwayland.as_ref().map(|s| s.display.clone());
-    let graphical_session =
-        session::export_to_dbus(&state.socket_name, x_display.as_deref(), nested);
+    let session_export = session::export_to_dbus(&state.socket_name, x_display.as_deref(), nested);
     // Kept until the end of main, so it stops when rustwm exits. On another
     // desktop's bus that desktop runs its own.
     let _rfkill = session::bus_is_ours(nested)
@@ -165,9 +164,7 @@ fn main() -> anyhow::Result<()> {
         event_loop.handle().remove(token);
     }
 
-    if graphical_session {
-        session::stop_session_target();
-    }
+    session::end_session(&session_export);
     info!("rustwm exiting");
     result
 }

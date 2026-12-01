@@ -73,9 +73,14 @@ pub fn is_on_path(command: &str) -> bool {
 /// it runs, together with [`JAVA_NONREPARENTING`].
 ///
 /// On the shared bus this also starts the systemd graphical session (see
-/// [`start_session_target`]) and returns true; [`stop_session_target`] ends
-/// it when rustwm exits.
-pub fn export_to_dbus(wayland_display: &OsStr, x_display: Option<&str>, nested: bool) -> bool {
+/// [`start_session_target`]). [`end_session`] undoes what the returned
+/// [`SessionExport`] says was done when rustwm exits.
+pub fn export_to_dbus(
+    wayland_display: &OsStr,
+    x_display: Option<&str>,
+    nested: bool,
+) -> SessionExport {
+    let mut export = SessionExport::default();
     let on_shared_bus = on_shared_bus();
     if !bus_is_ours(nested) {
         warn!(
@@ -83,7 +88,7 @@ pub fn export_to_dbus(wayland_display: &OsStr, x_display: Option<&str>, nested: 
              already running in another session will open their windows there. \
              Start rustwm with `rustwm-session` to avoid this"
         );
-        return false;
+        return export;
     }
 
     let mut command = Command::new("dbus-update-activation-environment");
@@ -95,14 +100,46 @@ pub fn export_to_dbus(wayland_display: &OsStr, x_display: Option<&str>, nested: 
         Ok(status) if status.success() => info!("D-Bus activation environment updated"),
         Ok(status) => {
             warn!(%status, "failed to update D-Bus activation environment");
-            return false;
+            return export;
         }
         Err(err) => {
             warn!(%err, "failed to run dbus-update-activation-environment");
-            return false;
+            return export;
         }
     }
-    on_shared_bus && start_session_target()
+    // Recorded before the target starts: the variable is in the systemd user
+    // manager now, even if starting the target fails.
+    export.java_hint_in_systemd = on_shared_bus && x_display.is_some();
+    export.graphical_session = on_shared_bus && start_session_target();
+    export
+}
+
+/// What [`export_to_dbus`] changed outside rustwm, for [`end_session`] to
+/// undo.
+#[derive(Debug, Default)]
+pub struct SessionExport {
+    /// The systemd graphical session was started.
+    pub graphical_session: bool,
+    /// [`JAVA_NONREPARENTING`] was set in the systemd user manager.
+    pub java_hint_in_systemd: bool,
+}
+
+/// Undoes [`export_to_dbus`] when rustwm exits.
+///
+/// The systemd user manager can outlive rustwm (a text console login, or
+/// GNOME logged in next to it), so the Java variable rustwm set is taken out
+/// of its environment. The other variables are left: every desktop sets its
+/// own at login, and one that started after rustwm may already have, but
+/// none sets this one, so it would otherwise reach Java apps under a window
+/// manager that does reparent. It goes first because stopping the target
+/// waits for the session's services, and logind may kill rustwm meanwhile.
+pub fn end_session(export: &SessionExport) {
+    if export.java_hint_in_systemd {
+        systemctl(&["unset-environment", JAVA_NONREPARENTING]);
+    }
+    if export.graphical_session {
+        stop_session_target();
+    }
 }
 
 /// The `NAME=value` assignments [`export_to_dbus`] hands to
@@ -174,18 +211,10 @@ fn start_session_target() -> bool {
 
 /// Stops the target [`start_session_target`] started, and with it
 /// `graphical-session.target` and the services that are part of it.
-///
-/// The systemd user manager can outlive rustwm (a text console login, or
-/// GNOME logged in next to it), so the Java variable is taken out of its
-/// environment too. The other variables [`export_to_dbus`] set are left:
-/// every desktop sets its own at login, and a desktop that started after
-/// rustwm may already have, but none sets this one, so it would otherwise
-/// reach Java apps under a window manager that does reparent.
-pub fn stop_session_target() {
+fn stop_session_target() {
     if systemctl(&["stop", SESSION_TARGET]) {
         info!("graphical session stopped");
     }
-    systemctl(&["unset-environment", JAVA_NONREPARENTING]);
 }
 
 fn systemctl(args: &[&str]) -> bool {
