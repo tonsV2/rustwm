@@ -11,7 +11,15 @@ use std::{
 
 use tracing::{info, warn};
 
-/// The environment of every process rustwm starts: its own Wayland socket, xwayland-satellite's X display if it runs (never the host's), and the session type and desktop name apps use to pick Wayland and the portal config.
+/// Set to 1 together with DISPLAY, this tells Java's X11 toolkit (AWT) that
+/// the window manager does not reparent windows. xwayland-satellite never
+/// puts an X window inside a frame, but AWT assumes one unless told
+/// otherwise: it then misses resizes and keeps drawing at the window's first
+/// size, in a corner of a tiled or full screen window, or shows a blank
+/// window.
+const JAVA_NONREPARENTING: &str = "_JAVA_AWT_WM_NONREPARENTING";
+
+/// The environment of every process rustwm starts: its own Wayland socket, xwayland-satellite's X display if it runs (never the host's) with the hint Java apps need for it, and the session type and desktop name apps use to pick Wayland and the portal config.
 #[derive(Debug, Clone)]
 pub struct ChildEnv {
     pub wayland_display: OsString,
@@ -24,8 +32,13 @@ impl ChildEnv {
             .env("WAYLAND_DISPLAY", &self.wayland_display)
             .env("XDG_SESSION_TYPE", "wayland")
             .env("XDG_CURRENT_DESKTOP", "rustwm");
+        // Without an X display of ours the Java variable is left as the user
+        // set it: it does nothing without an X server, and the user may run
+        // one of their own.
         match &self.x_display {
-            Some(display) => command.env("DISPLAY", display),
+            Some(display) => command
+                .env("DISPLAY", display)
+                .env(JAVA_NONREPARENTING, "1"),
             None => command.env_remove("DISPLAY"),
         };
     }
@@ -57,12 +70,17 @@ pub fn is_on_path(command: &str) -> bool {
 /// never touches it.
 ///
 /// `x_display` is xwayland-satellite's display, exported as `DISPLAY` when
-/// it runs.
+/// it runs, together with [`JAVA_NONREPARENTING`].
 ///
 /// On the shared bus this also starts the systemd graphical session (see
-/// [`start_session_target`]) and returns true; [`stop_session_target`] ends
-/// it when rustwm exits.
-pub fn export_to_dbus(wayland_display: &OsStr, x_display: Option<&str>, nested: bool) -> bool {
+/// [`start_session_target`]). Dropping the returned [`SessionExport`] when
+/// rustwm exits undoes what it records.
+pub fn export_to_dbus(
+    wayland_display: &OsStr,
+    x_display: Option<&str>,
+    nested: bool,
+) -> SessionExport {
+    let mut export = SessionExport::default();
     let on_shared_bus = on_shared_bus();
     if !bus_is_ours(nested) {
         warn!(
@@ -70,34 +88,77 @@ pub fn export_to_dbus(wayland_display: &OsStr, x_display: Option<&str>, nested: 
              already running in another session will open their windows there. \
              Start rustwm with `rustwm-session` to avoid this"
         );
-        return false;
+        return export;
     }
 
-    let mut arg = std::ffi::OsString::from("WAYLAND_DISPLAY=");
-    arg.push(wayland_display);
     let mut command = Command::new("dbus-update-activation-environment");
     if on_shared_bus {
         command.arg("--systemd");
     }
-    command
-        .arg(arg)
-        .arg("XDG_CURRENT_DESKTOP=rustwm")
-        .arg("XDG_SESSION_TYPE=wayland");
-    if let Some(display) = x_display {
-        command.arg(format!("DISPLAY={display}"));
-    }
+    command.args(activation_env(wayland_display, x_display));
     match command.status() {
         Ok(status) if status.success() => info!("D-Bus activation environment updated"),
         Ok(status) => {
             warn!(%status, "failed to update D-Bus activation environment");
-            return false;
+            return export;
         }
         Err(err) => {
             warn!(%err, "failed to run dbus-update-activation-environment");
-            return false;
+            return export;
         }
     }
-    on_shared_bus && start_session_target()
+    // Recorded before the target starts: the variable is in the systemd user
+    // manager now, even if starting the target fails.
+    export.java_hint_in_systemd = on_shared_bus && x_display.is_some();
+    export.graphical_session = on_shared_bus && start_session_target();
+    export
+}
+
+/// What [`export_to_dbus`] changed outside rustwm. Dropping it undoes that,
+/// so it also happens when rustwm panics.
+#[derive(Debug, Default)]
+pub struct SessionExport {
+    /// The systemd graphical session was started.
+    pub graphical_session: bool,
+    /// [`JAVA_NONREPARENTING`] was set in the systemd user manager.
+    pub java_hint_in_systemd: bool,
+}
+
+/// The systemd user manager can outlive rustwm (a text console login, or
+/// GNOME logged in next to it), so the Java variable rustwm set is taken out
+/// of its environment. The other variables are left: every desktop sets its
+/// own at login, and one that started after rustwm may already have, but
+/// none sets this one, so it would otherwise reach Java apps under a window
+/// manager that does reparent. It goes first because stopping the target
+/// waits for the session's services, and logind may kill rustwm meanwhile.
+/// A value the user set in the manager by hand before rustwm overwrote it is
+/// not restored.
+impl Drop for SessionExport {
+    fn drop(&mut self) {
+        if self.java_hint_in_systemd {
+            systemctl(&["unset-environment", JAVA_NONREPARENTING]);
+        }
+        if self.graphical_session {
+            stop_session_target();
+        }
+    }
+}
+
+/// The `NAME=value` assignments [`export_to_dbus`] hands to
+/// `dbus-update-activation-environment`.
+fn activation_env(wayland_display: &OsStr, x_display: Option<&str>) -> Vec<OsString> {
+    let mut wayland = OsString::from("WAYLAND_DISPLAY=");
+    wayland.push(wayland_display);
+    let mut env = vec![
+        wayland,
+        "XDG_CURRENT_DESKTOP=rustwm".into(),
+        "XDG_SESSION_TYPE=wayland".into(),
+    ];
+    if let Some(display) = x_display {
+        env.push(format!("DISPLAY={display}").into());
+        env.push(format!("{JAVA_NONREPARENTING}=1").into());
+    }
+    env
 }
 
 /// Whether rustwm runs on the user's shared session bus rather than a
@@ -152,7 +213,7 @@ fn start_session_target() -> bool {
 
 /// Stops the target [`start_session_target`] started, and with it
 /// `graphical-session.target` and the services that are part of it.
-pub fn stop_session_target() {
+fn stop_session_target() {
     if systemctl(&["stop", SESSION_TARGET]) {
         info!("graphical session stopped");
     }
@@ -206,12 +267,42 @@ mod tests {
                 pair("WAYLAND_DISPLAY", "wayland-1"),
                 pair("XDG_CURRENT_DESKTOP", "rustwm"),
                 pair("XDG_SESSION_TYPE", "wayland"),
+                pair("_JAVA_AWT_WM_NONREPARENTING", "1"),
             ]
         );
 
         env.x_display = None;
         let mut command = Command::new("true");
         env.apply(&mut command);
-        assert!(envs(&command).contains(&("DISPLAY".to_string(), None)));
+        let envs = envs(&command);
+        assert!(envs.contains(&("DISPLAY".to_string(), None)));
+        assert!(!envs.iter().any(|(k, _)| k == "_JAVA_AWT_WM_NONREPARENTING"));
+    }
+
+    #[test]
+    fn activation_env_pairs_java_hint_with_x_display() {
+        let strings = |env: Vec<OsString>| -> Vec<String> {
+            env.into_iter()
+                .map(|v| v.to_string_lossy().into_owned())
+                .collect()
+        };
+        assert_eq!(
+            strings(activation_env(OsStr::new("wayland-1"), Some(":2"))),
+            [
+                "WAYLAND_DISPLAY=wayland-1",
+                "XDG_CURRENT_DESKTOP=rustwm",
+                "XDG_SESSION_TYPE=wayland",
+                "DISPLAY=:2",
+                "_JAVA_AWT_WM_NONREPARENTING=1",
+            ]
+        );
+        assert_eq!(
+            strings(activation_env(OsStr::new("wayland-1"), None)),
+            [
+                "WAYLAND_DISPLAY=wayland-1",
+                "XDG_CURRENT_DESKTOP=rustwm",
+                "XDG_SESSION_TYPE=wayland",
+            ]
+        );
     }
 }
