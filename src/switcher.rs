@@ -318,7 +318,7 @@ impl State {
     /// The group whose Alt+Tab entry shows window `id`: its own, or for a
     /// modal dialog that of the window waiting on it.
     fn switch_group_of(&self, id: WindowId) -> Option<GroupId> {
-        self.groups.group_of(self.modal_root_of(id))
+        focus::switch_group_of(id, |w| self.modal_root_of(w), |w| self.groups.group_of(w))
     }
 
     /// Moves the Alt+Tab highlight, starting a switch if none is running.
@@ -554,18 +554,22 @@ impl State {
         let (ids, selected) = self.focus.switch_list()?;
         let ids = ids.to_vec();
         let hovered = self.hovered_entry();
-        // Keyed as in `step_switch`, so a group's entry also shows the modal
-        // dialogs its windows wait on, even when the dialog, the most
-        // recently used, is the entry. Looked up once here, because
+        // The group half of `step_switch`'s key, so a group's entry also
+        // shows the modal dialogs its windows wait on, even when the dialog,
+        // the most recently used, is the entry. The other half, which puts a
+        // window that is in no group with its modal dialog, is left out on
+        // purpose: that entry stays one window, whichever of the two was used
+        // last, drawn with its icon. Looked up once here, because
         // `self.switcher.app` borrows `self` mutably in the loop.
         let order = self.focus.order().to_vec();
         let group_of: HashMap<WindowId, Option<GroupId>> = order
             .iter()
             .map(|&id| (id, self.switch_group_of(id)))
             .collect();
+        let all_windows =
+            focus::switch_windows(&ids, &order, |w| group_of.get(&w).copied().flatten());
         let mut entries = Vec::with_capacity(ids.len());
-        for id in ids {
-            let windows = focus::entry_windows(id, &order, |w| group_of.get(&w).copied().flatten());
+        for windows in all_windows {
             let mut apps = Vec::new();
             let mut titles = Vec::new();
             for &window in &windows {
