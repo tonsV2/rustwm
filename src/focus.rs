@@ -21,6 +21,12 @@ struct Switch {
     /// repeated Tab presses walk deeper instead of bouncing between two
     /// entries.
     snapshot: Vec<WindowId>,
+    /// For each entry of the snapshot, the windows that shared its key when
+    /// the session started, most recently used first, the entry itself
+    /// first. When the entry's window goes away during the session, the
+    /// next of these still open takes its place, so a group or a window
+    /// waiting on a closed dialog stays in the list.
+    stand_ins: Vec<Vec<WindowId>>,
     index: usize,
 }
 
@@ -73,11 +79,19 @@ impl FocusHistory {
         group_of: impl Fn(WindowId) -> Option<G>,
     ) -> Option<WindowId> {
         if self.switch.is_none() {
-            let snapshot = entries(&self.order, group_of);
+            let snapshot = entries(&self.order, &group_of);
             if snapshot.len() < 2 {
                 return None;
             }
-            self.switch = Some(Switch { snapshot, index: 0 });
+            let stand_ins = snapshot
+                .iter()
+                .map(|&entry| entry_windows(entry, &self.order, &group_of))
+                .collect();
+            self.switch = Some(Switch {
+                snapshot,
+                stand_ins,
+                index: 0,
+            });
         }
         let switch = self.switch.as_mut()?;
         let len = switch.snapshot.len();
@@ -114,15 +128,26 @@ impl FocusHistory {
         }
     }
 
-    /// Forgets a destroyed or unmapped window.
+    /// Forgets a destroyed or unmapped window. In an Alt+Tab session, an
+    /// entry whose window this was falls back to the next window that
+    /// shared its entry, and goes away only when none is left.
     pub fn remove(&mut self, id: WindowId) {
         self.order.retain(|&w| w != id);
 
         if let Some(switch) = &mut self.switch {
+            for stand_ins in &mut switch.stand_ins {
+                stand_ins.retain(|&w| w != id);
+            }
             if let Some(pos) = switch.snapshot.iter().position(|&w| w == id) {
-                switch.snapshot.remove(pos);
-                if pos < switch.index {
-                    switch.index -= 1;
+                match switch.stand_ins[pos].first() {
+                    Some(&next) => switch.snapshot[pos] = next,
+                    None => {
+                        switch.snapshot.remove(pos);
+                        switch.stand_ins.remove(pos);
+                        if pos < switch.index {
+                            switch.index -= 1;
+                        }
+                    }
                 }
             }
             if switch.snapshot.len() < 2 {
@@ -522,5 +547,44 @@ mod tests {
                 vec![WindowId(2)]
             ]
         );
+    }
+
+    #[test]
+    fn a_closed_entry_falls_back_to_its_group() {
+        // 2 and 4 are one group, 2 the most recent: entries 1, 2, 3.
+        let group_of = |id: WindowId| matches!(id.0, 2 | 4).then_some('a');
+        let mut h = history(&[1, 2, 3, 4]);
+        h.step(true, group_of);
+        h.step(true, group_of);
+        assert_eq!(selected(&h), Some(3));
+        // 2 closes while Alt is held: 4 takes its entry, and the highlight
+        // stays on 3.
+        h.remove(WindowId(2));
+        assert_eq!(
+            h.switch_list().map(|(list, _)| list.to_vec()),
+            Some([1, 4, 3].map(WindowId).to_vec())
+        );
+        assert_eq!(selected(&h), Some(3));
+        // With 4 gone too the entry goes, as an ungrouped window's does.
+        h.remove(WindowId(4));
+        assert_eq!(
+            h.switch_list().map(|(list, _)| list.to_vec()),
+            Some([1, 3].map(WindowId).to_vec())
+        );
+        assert_eq!(selected(&h), Some(3));
+    }
+
+    #[test]
+    fn a_closed_dialog_hands_its_entry_back_to_its_window() {
+        // 7 is a modal dialog of 2, which is in no group: Alt+Tab's key puts
+        // them in one entry, shown as 7, the most recent.
+        let key = |id: WindowId| Some(if id.0 == 7 { 2 } else { id.0 });
+        let mut h = history(&[1, 7, 2]);
+        h.step(true, key);
+        assert_eq!(selected(&h), Some(7));
+        h.remove(WindowId(7));
+        assert_eq!(selected(&h), Some(2));
+        h.finish_switch();
+        assert_eq!(order(&h), [2, 1]);
     }
 }
