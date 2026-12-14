@@ -4,7 +4,8 @@
 //! application's icon in its lower right corner and the application's name
 //! under it; the highlighted window's title is shown below the grid. A
 //! window group is one screen-shaped thumbnail with its members in their
-//! tiles, the members' app names under it and their titles below the grid.
+//! tiles, and the modal dialogs they wait on where they sit, the
+//! members' app names under it and their titles below the grid.
 //!
 //! When more windows are open than fit across the screen, they wrap onto
 //! more rows, as evenly filled as possible, with the last row centred.
@@ -55,7 +56,7 @@ use tracing::warn;
 
 use crate::{
     apps::{self, AppInfo},
-    focus::WindowId,
+    focus::{self, WindowId},
     group::GroupId,
     state::State,
     window::ManagedWindow,
@@ -129,8 +130,9 @@ render_elements! {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     /// The window, or a group's members from front to back (most recently
-    /// used first). The switcher and the overview both draw them, and
-    /// picking the entry focuses the first.
+    /// used first), in the switcher with the modal dialogs they wait on.
+    /// The switcher and the overview both draw them, and picking the entry
+    /// focuses the first.
     pub windows: Vec<WindowId>,
     /// The window's application; `None` for a group, which has no icon.
     pub app: Option<AppInfo>,
@@ -313,6 +315,12 @@ impl Switcher {
 }
 
 impl State {
+    /// The group whose Alt+Tab entry shows window `id`: its own, or for a
+    /// modal dialog that of the window waiting on it.
+    fn switch_group_of(&self, id: WindowId) -> Option<GroupId> {
+        focus::switch_group_of(id, |w| self.modal_root_of(w), |w| self.groups.group_of(w))
+    }
+
     /// Moves the Alt+Tab highlight, starting a switch if none is running.
     pub fn step_switch(&mut self, forward: bool) {
         let starting = !self.focus.is_switching();
@@ -324,7 +332,7 @@ impl State {
             .iter()
             .map(|&id| {
                 let root = self.modal_root_of(id);
-                (id, (self.groups.group_of(root), root))
+                (id, (self.switch_group_of(id), root))
             })
             .collect();
         let entry = |id: WindowId| {
@@ -546,9 +554,22 @@ impl State {
         let (ids, selected) = self.focus.switch_list()?;
         let ids = ids.to_vec();
         let hovered = self.hovered_entry();
+        // The group half of `step_switch`'s key, so a group's entry also
+        // shows the modal dialogs its windows wait on, even when the dialog,
+        // the most recently used, is the entry. The other half, which puts a
+        // window that is in no group with its modal dialog, is left out on
+        // purpose: that entry stays one window, whichever of the two was used
+        // last, drawn with its icon. Looked up once here, because
+        // `self.switcher.app` borrows `self` mutably in the loop.
+        let order = self.focus.order().to_vec();
+        let group_of: HashMap<WindowId, Option<GroupId>> = order
+            .iter()
+            .map(|&id| (id, self.switch_group_of(id)))
+            .collect();
+        let all_windows =
+            focus::switch_windows(&ids, &order, |w| group_of.get(&w).copied().flatten());
         let mut entries = Vec::with_capacity(ids.len());
-        for id in ids {
-            let windows = self.groups.entry_windows(id, self.focus.order());
+        for windows in all_windows {
             let mut apps = Vec::new();
             let mut titles = Vec::new();
             for &window in &windows {
@@ -2090,5 +2111,17 @@ mod tests {
         // Without a screen there is no backdrop.
         let (bare, _) = draw(None, &view, &panel, &[None, None], &[], 1.0);
         assert!(pixel(&bare, (square.loc.x + square.size.w / 2.0) as i32, y)[0] > inside);
+    }
+
+    #[test]
+    fn a_groups_dialog_leads_its_titles() {
+        let entry = Entry::new(
+            vec![WindowId(7), WindowId(2), WindowId(4)],
+            vec![app("Editor"), app("Editor"), app("Ghostty")],
+            vec!["Save changes?".into(), "notes.txt".into(), "htop".into()],
+        );
+        assert_eq!(entry.app, None);
+        assert_eq!(entry.name, "Editor, Ghostty");
+        assert_eq!(entry.title, "Save changes? · notes.txt · htop");
     }
 }

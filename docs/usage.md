@@ -38,7 +38,7 @@ Alt+Tab walks the windows, most recently used first, and releasing Alt brings th
 
 ## Dialogs
 
-A dialog opens centred over the window it belongs to and moves with it when that window is snapped. A modal dialog, one its window waits on (marked through `xdg-dialog`, as GTK 4 does), also stays above its window and takes the focus whenever the window would get it: clicking the window, picking it in the overview or with Alt+Tab brings the dialog forward with its window behind it.
+A dialog opens centred over the window it belongs to and moves with it when that window is snapped. A modal dialog, one its window waits on (marked through `xdg-dialog`, as GTK 4 does), also stays above its window and takes the focus whenever the window would get it: clicking the window, picking it in the overview or with Alt+Tab brings the dialog forward with its window behind it. In Alt+Tab a group's thumbnail shows the modal dialogs its windows wait on too, where they sit on the screen, with their titles among the group's; in the overview a dialog keeps a preview of its own.
 
 ## Games and grabbed pointers
 

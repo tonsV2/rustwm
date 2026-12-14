@@ -161,6 +161,71 @@ pub(crate) fn entries<G: PartialEq>(
         .collect()
 }
 
+/// The windows the entry at `first` shows: `first` alone when `group_of`
+/// gives it no group, or else every window of `order` in the same group, in
+/// that order (most recently used first). The counterpart of [`entries`]:
+/// called with the same `order` and `group_of`, each entry's windows start
+/// with the entry itself. The overview uses it for its tiles.
+pub(crate) fn entry_windows<G: PartialEq>(
+    first: WindowId,
+    order: &[WindowId],
+    group_of: impl Fn(WindowId) -> Option<G>,
+) -> Vec<WindowId> {
+    match group_of(first) {
+        Some(group) => order
+            .iter()
+            .copied()
+            .filter(|&id| group_of(id).as_ref() == Some(&group))
+            .collect(),
+        None => vec![first],
+    }
+}
+
+/// The group whose Alt+Tab entry shows window `id`: the group of the window
+/// it stands in for, `modal_root(id)`, which for a modal dialog is the
+/// window waiting on it. So a group's entry also shows the modal dialogs its
+/// windows wait on.
+pub(crate) fn switch_group_of<G>(
+    id: WindowId,
+    modal_root: impl Fn(WindowId) -> WindowId,
+    group_of: impl Fn(WindowId) -> Option<G>,
+) -> Option<G> {
+    group_of(modal_root(id))
+}
+
+/// The windows each of `snapshot`'s Alt+Tab entries shows: the entry itself
+/// first, then the other windows of `order` in its group, most recently used
+/// first. A window is shown once: one that is an entry of its own, or that an
+/// earlier entry already shows, is left out. Normally that changes nothing,
+/// since the snapshot was taken with a key that agrees with `group_of` on
+/// every grouped window; but the snapshot is
+/// kept for the whole switch while groups and dialogs can change under it,
+/// and a dialog turning modal must not make two entries draw the same group.
+/// Which entry then gets the group's other windows is simply the first in
+/// the snapshot; it lasts only until Alt is let go.
+pub(crate) fn switch_windows<G: PartialEq>(
+    snapshot: &[WindowId],
+    order: &[WindowId],
+    group_of: impl Fn(WindowId) -> Option<G>,
+) -> Vec<Vec<WindowId>> {
+    let mut shown: Vec<WindowId> = snapshot.to_vec();
+    snapshot
+        .iter()
+        .map(|&entry| {
+            let mut windows = vec![entry];
+            if let Some(group) = group_of(entry) {
+                for &id in order {
+                    if !shown.contains(&id) && group_of(id).as_ref() == Some(&group) {
+                        shown.push(id);
+                        windows.push(id);
+                    }
+                }
+            }
+            windows
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -360,5 +425,102 @@ mod tests {
         let mut h = history(&[1, 2]);
         assert_eq!(h.step(true, |_| Some(())), None);
         assert!(!h.is_switching());
+    }
+
+    #[test]
+    fn entry_windows_are_the_group_in_order() {
+        // 2, 4 and 7 (say a modal dialog of 2) share one entry.
+        let group_of = |id: WindowId| matches!(id.0, 2 | 4 | 7).then_some('a');
+        let order = [7, 1, 2, 4].map(WindowId);
+        assert_eq!(
+            entry_windows(WindowId(7), &order, group_of),
+            [7, 2, 4].map(WindowId)
+        );
+        assert_eq!(entry_windows(WindowId(1), &order, group_of), [WindowId(1)]);
+        // Windows missing from the order are left out.
+        let order = [1, 4, 7].map(WindowId);
+        assert_eq!(
+            entry_windows(WindowId(4), &order, group_of),
+            [4, 7].map(WindowId)
+        );
+    }
+
+    #[test]
+    fn each_entry_starts_its_own_windows() {
+        let groupings: [fn(WindowId) -> Option<u64>; 3] = [
+            |_| None,
+            |id| matches!(id.0, 2 | 4 | 7).then_some(1),
+            |id| match id.0 {
+                1 | 5 => Some(1),
+                3 | 6 | 7 => Some(2),
+                _ => None,
+            },
+        ];
+        let orders = [
+            [7, 1, 2, 4, 3, 5, 6],
+            [1, 2, 3, 4, 5, 6, 7],
+            [6, 4, 5, 3, 1, 7, 2],
+        ];
+        for group_of in groupings {
+            for order in orders {
+                let order = order.map(WindowId);
+                let mut shown = Vec::new();
+                let snapshot = entries(&order, group_of);
+                let switched = switch_windows(&snapshot, &order, group_of);
+                for (entry, switched) in snapshot.into_iter().zip(switched) {
+                    let windows = entry_windows(entry, &order, group_of);
+                    assert_eq!(windows[0], entry);
+                    assert_eq!(switched, windows);
+                    shown.extend(windows);
+                }
+                shown.sort_by_key(|w| w.0);
+                let mut all = order.to_vec();
+                all.sort_by_key(|w| w.0);
+                assert_eq!(shown, all);
+            }
+        }
+    }
+
+    #[test]
+    fn a_groups_modal_dialog_is_in_its_entry() {
+        // 2 and 4 are a group; 7 is the modal dialog 2 waits on, and has no
+        // group of its own. 7, the most recently used, stands in for the
+        // group and its entry shows the whole group behind it.
+        let modal_root = |id: WindowId| if id.0 == 7 { WindowId(2) } else { id };
+        let groups = |id: WindowId| matches!(id.0, 2 | 4).then_some('a');
+        let group_of = |id| switch_group_of(id, modal_root, groups);
+        assert_eq!(group_of(WindowId(7)), Some('a'));
+        let mut h = history(&[1, 7, 2, 4]);
+        assert_eq!(h.step(true, group_of), Some(WindowId(7)));
+        let (snapshot, _) = h.switch_list().unwrap();
+        assert_eq!(snapshot, [1, 7].map(WindowId));
+        assert_eq!(
+            switch_windows(snapshot, h.order(), group_of),
+            [vec![WindowId(1)], [7, 2, 4].map(WindowId).to_vec()]
+        );
+        // Without the dialog in the key, as before #116, the entry was the
+        // dialog alone.
+        assert_eq!(
+            switch_windows(snapshot, h.order(), groups),
+            [vec![WindowId(1)], vec![WindowId(7)]]
+        );
+    }
+
+    #[test]
+    fn a_window_is_shown_in_one_entry() {
+        // The snapshot was taken while 7 was a dialog of its own; it then
+        // became modal for 2, of the group 2 and 4. 7's entry takes 4 too, 2
+        // keeps its own entry, and nothing is drawn twice.
+        let group_of = |id: WindowId| matches!(id.0, 2 | 4 | 7).then_some('a');
+        let order = [1, 7, 2, 4].map(WindowId);
+        let snapshot = [1, 7, 2].map(WindowId);
+        assert_eq!(
+            switch_windows(&snapshot, &order, group_of),
+            [
+                vec![WindowId(1)],
+                [7, 4].map(WindowId).to_vec(),
+                vec![WindowId(2)]
+            ]
+        );
     }
 }
