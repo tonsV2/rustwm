@@ -8,6 +8,12 @@
 //! click on a preview closes that window too; the overview stays open while
 //! windows close.
 //!
+//! A window group is one tile, drawn as the switcher draws it: its screen
+//! scaled down with the members where they sit on it. Picking it focuses
+//! its most recently used member, which brings the group forward, and
+//! closing it asks every member to close. A modal dialog stays a tile of
+//! its own rather than joining its window's.
+//!
 //! While it is open no key reaches a window. The windows stay where they
 //! are underneath; the overview is only a picture of them.
 
@@ -28,8 +34,6 @@ use smithay::{
             element::{
                 Kind,
                 memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
-                surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
-                utils::{CropRenderElement, RescaleRenderElement},
             },
             gles::GlesRenderer,
         },
@@ -48,14 +52,16 @@ use tracing::{debug, info, warn};
 use crate::{
     apps::{self, AppInfo, DesktopApp},
     commands,
-    focus::WindowId,
+    focus::{WindowId, entries},
+    group::Groups,
     keyboard::Edit,
     layout::Direction,
     session::ChildEnv,
     state::State,
     switcher::{
-        BACKGROUND, Canvas, HIGHLIGHT, Image, NAME_COLOR, PLACEHOLDER, SwitcherElement, TEXT_COLOR,
-        TextStyle, app_id_and_title, fit, image_src, load_font, text_width, tint,
+        BACKGROUND, Canvas, Entry, HIGHLIGHT, Image, NAME_COLOR, PLACEHOLDER, SwitcherElement,
+        TEXT_COLOR, TextStyle, app_id_and_title, entry_thumbnails, image_src, load_font,
+        text_width, tint,
     },
     system::SystemAction,
 };
@@ -122,10 +128,12 @@ pub struct Overview {
     caret_image: Option<(u64, MemoryRenderBuffer)>,
     /// The highlighted window or result.
     selected: usize,
-    /// The highlighted window, so the highlight stays on it when a newly
-    /// opened window, such as a save dialog, moves it in the grid. When the
-    /// window goes away, the highlight stays at the same position instead.
-    selected_window: Option<WindowId>,
+    /// The highlighted tile's windows, front first, so the highlight stays
+    /// on them when a newly opened window, such as a save dialog, moves
+    /// them in the grid, and on what is left of a group when `Super+q`
+    /// closes its front window. When all of them go away, the highlight
+    /// stays at the same position instead.
+    selected_windows: Vec<WindowId>,
     /// The installed applications, read when the overview opens.
     apps: Vec<DesktopApp>,
     /// The last file search's results.
@@ -232,12 +240,12 @@ struct Placed {
 
 #[derive(Debug, Clone, PartialEq)]
 enum Item {
+    /// A window, or a window group as one tile.
     Window {
-        id: WindowId,
+        /// The window or the group's members, most recently used first.
+        entry: Entry,
         /// The box the live preview is fitted into.
         thumb: Rectangle<i32, Logical>,
-        app: AppInfo,
-        title: String,
     },
     App {
         index: usize,
@@ -303,7 +311,7 @@ impl Overview {
             blink_timer: None,
             caret_image: None,
             selected: 0,
-            selected_window: None,
+            selected_windows: Vec::new(),
             apps: Vec::new(),
             files: Vec::new(),
             search_seq: 0,
@@ -394,8 +402,9 @@ impl Overview {
             let px = |size: i32| (size as f64 * scale).round() as u32;
             for placed in &scene.items {
                 match &placed.item {
-                    Item::Window { app, .. } => {
-                        if let Some(icon) = &app.icon {
+                    Item::Window { entry, .. } => {
+                        // A group has no app, so no icon.
+                        if let Some(icon) = entry.app.as_ref().and_then(|app| app.icon.as_ref()) {
                             self.load_icon(icon, px(ICON_SIZE));
                         }
                     }
@@ -413,7 +422,9 @@ impl Overview {
                 .iter()
                 .map(|placed| {
                     let (icon, size) = match &placed.item {
-                        Item::Window { app, .. } => (app.icon.as_deref()?, px(ICON_SIZE)),
+                        Item::Window { entry, .. } => {
+                            (entry.app.as_ref()?.icon.as_deref()?, px(ICON_SIZE))
+                        }
                         Item::App { icon, .. } => (icon.as_deref()?, px(ROW_ICON)),
                         Item::System { action } => (action.icon_name(), px(ROW_ICON)),
                         Item::File { .. } => return None,
@@ -468,7 +479,9 @@ impl Overview {
     }
 
     /// The highlighted window, or None when the highlight is on a search
-    /// result or nothing is shown. Uses the highlight as last moved, which
+    /// result or nothing is shown. For a group's tile it is the most
+    /// recently used member, the one in front, which the window shortcuts
+    /// such as `Super+q` act on. Uses the highlight as last moved, which
     /// may not have been drawn yet.
     pub fn highlighted_window(&self) -> Option<WindowId> {
         // The windows show only without a query; the last drawn scene may
@@ -479,7 +492,7 @@ impl Overview {
         let items = &self.scene.as_ref()?.items;
         let selected = self.selected.min(items.len().checked_sub(1)?);
         match &items[selected].item {
-            Item::Window { id, .. } => Some(*id),
+            Item::Window { entry, .. } => entry.windows.first().copied(),
             _ => None,
         }
     }
@@ -487,23 +500,25 @@ impl Overview {
     /// Highlights item `index` of the last drawn scene.
     fn select(&mut self, index: usize) {
         self.selected = index;
-        self.selected_window =
-            self.scene
-                .as_ref()
-                .and_then(|scene| match scene.items.get(index)?.item {
-                    Item::Window { id, .. } => Some(id),
-                    _ => None,
-                });
+        self.selected_windows = self
+            .scene
+            .as_ref()
+            .and_then(|scene| match &scene.items.get(index)?.item {
+                Item::Window { entry, .. } => Some(entry.windows.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
     }
 
-    /// The highlighted window, if `pos` is on its close button. Only the
-    /// highlighted window shows one. Uses the highlight as last moved, which
-    /// may not have been drawn yet: the pointer moving onto a window
-    /// highlights it before a click in the same moment is handled.
-    fn close_button_at(&self, pos: Point<f64, Logical>) -> Option<WindowId> {
+    /// The highlighted tile's windows, all of a group's, if `pos` is on its
+    /// close button. Only the highlighted tile shows one. Uses the highlight
+    /// as last moved, which may not have been drawn yet: the pointer moving
+    /// onto a window highlights it before a click in the same moment is
+    /// handled.
+    fn close_button_at(&self, pos: Point<f64, Logical>) -> Option<Vec<WindowId>> {
         let scene = self.scene.as_ref()?;
         let selected = self.selected.min(scene.items.len().checked_sub(1)?);
-        let Item::Window { id, thumb, .. } = &scene.items[selected].item else {
+        let Item::Window { entry, thumb } = &scene.items[selected].item else {
             return None;
         };
         let pos = pos - scene.output.to_f64();
@@ -511,7 +526,7 @@ impl Overview {
         let centre = button.loc + button.size.downscale(2.0).to_point();
         // The button is round; its square's corners are the thumbnail's.
         let reach = (pos.x - centre.x).hypot(pos.y - centre.y);
-        (reach <= button.size.w / 2.0).then_some(*id)
+        (reach <= button.size.w / 2.0).then(|| entry.windows.clone())
     }
 
     /// The item under `pos`.
@@ -546,7 +561,7 @@ impl State {
         self.overview.query.clear();
         self.overview.caret = 0;
         self.overview.selected = 0;
-        self.overview.selected_window = None;
+        self.overview.selected_windows.clear();
         self.overview.files.clear();
         self.overview.apps = apps::all_apps();
         self.overview.cache = None;
@@ -568,7 +583,7 @@ impl State {
         self.overview.query.clear();
         self.overview.caret = 0;
         self.overview.selected = 0;
-        self.overview.selected_window = None;
+        self.overview.selected_windows.clear();
         self.stop_blink();
         self.overview.files.clear();
         self.overview.search_seq += 1;
@@ -604,7 +619,7 @@ impl State {
 
     fn query_changed(&mut self) {
         self.overview.selected = 0;
-        self.overview.selected_window = None;
+        self.overview.selected_windows.clear();
         self.restart_blink();
         self.search_files();
     }
@@ -758,18 +773,17 @@ impl State {
     }
 
     /// A left click in the overview takes the item under the pointer, or
-    /// closes the highlighted window when it is on its close button; a
-    /// middle click on a window closes it. Returns whether the click was
-    /// the overview's; clicks on the panel are not.
+    /// closes the highlighted tile's windows when it is on its close button;
+    /// a middle click on a tile closes its windows. Returns whether the
+    /// click was the overview's; clicks on the panel are not.
     pub fn overview_click(&mut self, pos: Point<f64, Logical>, button: u32) -> bool {
         if !self.overview.open || self.surface_under(pos).is_some() {
             return false;
         }
         if button == BTN_LEFT
-            && let Some(id) = self.overview.close_button_at(pos)
+            && let Some(windows) = self.overview.close_button_at(pos)
         {
-            info!(window = id.0, "window closed from the overview");
-            self.close_window(id);
+            self.close_from_overview(&windows);
             return true;
         }
         let item = self
@@ -779,20 +793,42 @@ impl State {
             .map(|placed| placed.item.clone());
         match (button, item) {
             (BTN_LEFT, Some(item)) => self.activate_item(item),
-            (BTN_MIDDLE, Some(Item::Window { id, .. })) => {
-                info!(window = id.0, "window closed from the overview");
-                self.close_window(id);
+            (BTN_MIDDLE, Some(Item::Window { entry, .. })) => {
+                self.close_from_overview(&entry.windows);
             }
             _ => {}
         }
         true
     }
 
+    /// Asks each of a tile's windows, one or a whole group, to close.
+    fn close_from_overview(&mut self, windows: &[WindowId]) {
+        // A group's windows go away one at a time. Forget the highlighted
+        // tile's windows so the highlight stays where the tile was, under
+        // the pointer, instead of following the last member to close to
+        // another place in the grid.
+        if windows
+            .iter()
+            .any(|id| self.overview.selected_windows.contains(id))
+        {
+            self.overview.selected_windows.clear();
+        }
+        for &id in windows {
+            info!(window = id.0, "window closed from the overview");
+            self.close_window(id);
+        }
+    }
+
     fn activate_item(&mut self, item: Item) {
         let child_env = self.child_env();
         self.close_overview();
         match item {
-            Item::Window { id, .. } => {
+            Item::Window { entry, .. } => {
+                // Focusing a group's most recently used member raises the
+                // rest of the group with it.
+                let Some(&id) = entry.windows.first() else {
+                    return;
+                };
                 info!(window = id.0, "window picked in the overview");
                 self.focus_window(id);
             }
@@ -835,6 +871,9 @@ impl State {
         let query = self.overview.query.clone();
         let system = self.offered_system_actions();
         let (items, columns, empty) = if query.trim().is_empty() {
+            // Unmapped windows are left out before the groups are found, so
+            // a group whose most recent member is not shown yet still gets
+            // its tile, at its most recent shown member.
             let ids: Vec<WindowId> = self
                 .focus
                 .order()
@@ -842,34 +881,35 @@ impl State {
                 .copied()
                 .filter(|id| self.window(*id).is_some_and(|w| w.mapped))
                 .collect();
-            let mut windows = Vec::with_capacity(ids.len());
-            for id in ids {
-                let Some(surface) = self.window(id).and_then(|w| w.wl_surface()) else {
-                    continue;
-                };
-                let (app_id, title) = app_id_and_title(surface);
-                let app = self.overview.app_info(&app_id);
-                let title = if title.is_empty() {
-                    app.name.clone()
-                } else {
-                    title
-                };
-                windows.push((id, app, title));
+            let mut tiles = Vec::new();
+            for tile in tile_windows(&ids, &self.groups) {
+                let mut windows = Vec::new();
+                let mut apps = Vec::new();
+                let mut titles = Vec::new();
+                for id in tile {
+                    let Some(surface) = self.window(id).and_then(|w| w.wl_surface()) else {
+                        continue;
+                    };
+                    let (app_id, title) = app_id_and_title(surface);
+                    windows.push(id);
+                    apps.push(self.overview.app_info(&app_id));
+                    titles.push(title);
+                }
+                if !windows.is_empty() {
+                    tiles.push(Entry::new(windows, apps, titles));
+                }
             }
-            // Keep the highlight on its window when the order changed.
-            if let Some(index) = self
-                .overview
-                .selected_window
-                .and_then(|selected| windows.iter().position(|(id, _, _)| *id == selected))
-            {
+            // Keep the highlight on its windows when the order changed.
+            let shown: Vec<Vec<WindowId>> = tiles.iter().map(|e| e.windows.clone()).collect();
+            if let Some(index) = tile_of(&shown, &self.overview.selected_windows) {
                 self.overview.selected = index;
             }
             let content = content_area(area);
-            let (boxes, columns) = grid(windows.len(), content, screen);
-            let items = windows
+            let (boxes, columns) = grid(tiles.len(), content, screen);
+            let items = tiles
                 .into_iter()
                 .zip(boxes)
-                .map(|((id, app, title), thumb)| Placed {
+                .map(|(entry, thumb)| Placed {
                     tile: Rectangle::new(
                         thumb.loc - Point::from((TILE_PADDING, TILE_PADDING)),
                         (
@@ -878,12 +918,7 @@ impl State {
                         )
                             .into(),
                     ),
-                    item: Item::Window {
-                        id,
-                        thumb,
-                        app,
-                        title,
-                    },
+                    item: Item::Window { entry, thumb },
                 })
                 .collect::<Vec<_>>();
             let empty = items.is_empty().then_some("No open windows");
@@ -953,14 +988,14 @@ impl State {
             return Vec::new();
         };
         self.overview.selected = scene.selected;
-        // A window that went away leaves the highlight at its position, on
-        // the window that took its place.
-        self.overview.selected_window = match scene.items.get(scene.selected) {
+        // Windows that all went away leave the highlight at their position,
+        // on the tile that took their place.
+        self.overview.selected_windows = match scene.items.get(scene.selected) {
             Some(Placed {
-                item: Item::Window { id, .. },
+                item: Item::Window { entry, .. },
                 ..
-            }) => Some(*id),
-            _ => None,
+            }) => entry.windows.clone(),
+            _ => Vec::new(),
         };
         let scale = output.current_scale().fractional_scale();
         // Whole physical pixels, so the images are not blurred.
@@ -1016,43 +1051,56 @@ impl State {
         }
         elements.push(SwitcherElement::Image(above));
         for placed in &scene.items {
-            let Item::Window { id, thumb, .. } = &placed.item else {
+            let Item::Window { entry, thumb } = &placed.item else {
                 continue;
             };
-            let Some(window) = self.windows.iter().find(|w| w.id == *id) else {
-                continue;
-            };
-            let Some(surface) = window.wl_surface() else {
-                continue;
-            };
-            // The window's own area, without client-side shadows.
-            let window_geo = window.window.geometry();
-            let Some(fitted) = fit(*thumb, window_geo.size) else {
-                continue;
-            };
-            let factor = fitted.size.w / window_geo.size.w as f64;
-            let thumb_origin = fitted.loc.to_physical(scale).to_i32_round::<i32>();
-            let crop = Rectangle::new(thumb_origin, fitted.size.to_physical(scale).to_i32_round());
-            let surface_location =
-                thumb_origin - window_geo.loc.to_f64().to_physical(scale).to_i32_round();
-            let surface_elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
-                render_elements_from_surface_tree(
-                    renderer,
-                    surface,
-                    surface_location,
-                    scale,
-                    1.0,
-                    Kind::Unspecified,
-                );
-            elements.extend(surface_elements.into_iter().filter_map(|element| {
-                let element = RescaleRenderElement::from_element(element, thumb_origin, factor);
-                CropRenderElement::from_element(element, scale, crop)
-                    .map(SwitcherElement::Thumbnail)
-            }));
+            // The thumbnail boxes are relative to the output already.
+            elements.extend(entry_thumbnails(
+                renderer,
+                &self.space,
+                &self.windows,
+                &entry.windows,
+                *thumb,
+                Point::default(),
+                output,
+            ));
         }
         elements.push(SwitcherElement::Image(below));
         self.overview.scene = Some(scene);
         elements
+    }
+}
+
+/// The windows of each tile, from the shown windows in `order` (most
+/// recently used first): a window alone, or a group with its members in
+/// that order, at the place of its most recent member. Plain groups, not
+/// the switcher's modal dialog roots: a modal dialog keeps a tile of its
+/// own here.
+fn tile_windows(order: &[WindowId], groups: &Groups) -> Vec<Vec<WindowId>> {
+    entries(order, |id| groups.group_of(id))
+        .into_iter()
+        .map(|first| groups.entry_windows(first, order))
+        .collect()
+}
+
+/// The tile, of `tiles` given by their windows, to keep highlighted: the
+/// one showing the first of `remembered`, the highlighted tile's windows
+/// from before, that is still shown. So the highlight follows a window
+/// into a group or out of one, and stays on a group whose front window
+/// closed. `None` when none of them is shown any more.
+fn tile_of(tiles: &[Vec<WindowId>], remembered: &[WindowId]) -> Option<usize> {
+    remembered
+        .iter()
+        .find_map(|id| tiles.iter().position(|tile| tile.contains(id)))
+}
+
+/// The name under a window's tile: its title, or a group's titles, or the
+/// application's name when there is no title.
+fn label(entry: &Entry) -> &str {
+    if entry.title.is_empty() {
+        &entry.name
+    } else {
+        &entry.title
     }
 }
 
@@ -1202,20 +1250,21 @@ fn draw(
         match &placed.item {
             Item::Window {
                 thumb: thumb_box,
-                app,
-                title,
-                ..
+                entry,
             } => {
                 let thumb = rect(*thumb_box);
                 below.rounded_rect(thumb, 6.0 * s, THUMB_BACKGROUND);
-                let icon_size = ICON_SIZE as f32 * s;
-                let icon_box = (
-                    thumb.0 + thumb.2 + ICON_OVERHANG as f32 * s - icon_size,
-                    thumb.1 + thumb.3 + ICON_OVERHANG as f32 * s - icon_size,
-                    icon_size,
-                    icon_size,
-                );
-                draw_icon(&mut above, font, icon, icon_box, &app.name);
+                // A group has no single application, so no icon.
+                if let Some(app) = &entry.app {
+                    let icon_size = ICON_SIZE as f32 * s;
+                    let icon_box = (
+                        thumb.0 + thumb.2 + ICON_OVERHANG as f32 * s - icon_size,
+                        thumb.1 + thumb.3 + ICON_OVERHANG as f32 * s - icon_size,
+                        icon_size,
+                        icon_size,
+                    );
+                    draw_icon(&mut above, font, icon, icon_box, &app.name);
+                }
                 if index == scene.selected {
                     let button = rect(close_button(*thumb_box));
                     draw_close_button(&mut above, button);
@@ -1224,7 +1273,7 @@ fn draw(
                     let middle = thumb.1 + thumb.3 + (ICON_OVERHANG + NAME_HEIGHT) as f32 * s / 2.0;
                     below.centred_text(
                         font,
-                        title,
+                        label(entry),
                         style(NAME_SIZE, NAME_COLOR),
                         thumb.0 + thumb.2 / 2.0,
                         thumb.2,
@@ -1813,5 +1862,137 @@ mod tests {
         );
         assert_eq!(icon[3], 255);
         assert!(icon[0] > icon[2]);
+    }
+
+    fn window_entry(ids: &[u64], app: Option<&str>, title: &str) -> Entry {
+        Entry {
+            windows: ids.iter().map(|&id| WindowId(id)).collect(),
+            app: app.map(|name| AppInfo {
+                name: name.into(),
+                icon: None,
+            }),
+            name: app.unwrap_or("Ghostty, Firefox").into(),
+            title: title.into(),
+        }
+    }
+
+    fn window_scene(entries: Vec<Entry>) -> Scene {
+        let items = entries
+            .into_iter()
+            .enumerate()
+            .map(|(index, entry)| {
+                let thumb =
+                    Rectangle::new((100 + 400 * index as i32, 200).into(), (320, 200).into());
+                Placed {
+                    tile: Rectangle::new(
+                        thumb.loc - Point::from((TILE_PADDING, TILE_PADDING)),
+                        (320 + 2 * TILE_PADDING, 200 + NAME_HEIGHT + TILE_PADDING).into(),
+                    ),
+                    item: Item::Window { entry, thumb },
+                }
+            })
+            .collect();
+        Scene {
+            output: (0, 0).into(),
+            area: area(1000, 600),
+            query: String::new(),
+            search: Rectangle::new((180, SEARCH_TOP).into(), (640, SEARCH_HEIGHT).into()),
+            caret_x: 200,
+            content: content_area(area(1000, 600)),
+            items,
+            columns: 2,
+            selected: 0,
+            empty: None,
+        }
+    }
+
+    #[test]
+    fn a_group_tile_has_no_icon_but_a_close_button() {
+        let scene = window_scene(vec![
+            window_entry(&[1, 2], None, "htop · News"),
+            window_entry(&[3], Some("Files"), "Home"),
+        ]);
+        let (_, above) = draw(None, &scene, &[None, None], 1.0);
+        let alpha = |x: i32, y: i32| above.pixels[((y * above.width + x) * 4 + 3) as usize];
+        // The icon's place, over each thumbnail's lower right corner.
+        let icon_centre = |left: i32| {
+            (
+                left + 320 + ICON_OVERHANG - ICON_SIZE / 2,
+                200 + 200 + ICON_OVERHANG - ICON_SIZE / 2,
+            )
+        };
+        let (x, y) = icon_centre(100);
+        assert_eq!(alpha(x, y), 0);
+        // The single window gets its placeholder icon.
+        let (x, y) = icon_centre(500);
+        assert_eq!(alpha(x, y), 255);
+        // The highlighted group still has its close button.
+        let button = close_button(Rectangle::new((100, 200).into(), (320, 200).into()));
+        let centre = button.loc + button.size.downscale(2).to_point();
+        assert!(alpha(centre.x, centre.y) > 200);
+    }
+
+    #[test]
+    fn a_tile_is_labelled_with_its_title_or_name() {
+        assert_eq!(label(&window_entry(&[3], Some("Files"), "Home")), "Home");
+        assert_eq!(label(&window_entry(&[3], Some("Files"), "")), "Files");
+        assert_eq!(
+            label(&window_entry(&[1, 2], None, "htop · News")),
+            "htop · News"
+        );
+        assert_eq!(label(&window_entry(&[1, 2], None, "")), "Ghostty, Firefox");
+    }
+
+    fn ids(ids: &[u64]) -> Vec<WindowId> {
+        ids.iter().map(|&id| WindowId(id)).collect()
+    }
+
+    #[test]
+    fn a_group_is_one_tile_at_its_most_recent_member() {
+        let mut groups = Groups::default();
+        groups.group(&ids(&[1, 3])).unwrap();
+        assert_eq!(
+            tile_windows(&ids(&[3, 2, 1]), &groups),
+            [ids(&[3, 1]), ids(&[2])]
+        );
+    }
+
+    #[test]
+    fn the_highlight_stays_on_what_is_left_of_a_group() {
+        // A and B (1 and 3) are a group, X (2) is not: tiles G{A, B}, X.
+        let mut groups = Groups::default();
+        groups.group(&ids(&[1, 3])).unwrap();
+        let tiles = tile_windows(&ids(&[1, 2, 3]), &groups);
+        assert_eq!(tiles, [ids(&[1, 3]), ids(&[2])]);
+        let remembered = tiles[0].clone();
+        // Super+q closes A, the group's front window, which dissolves the
+        // group: tiles X, B. The highlight goes to B, not to X in A's place.
+        groups.remove(WindowId(1));
+        let tiles = tile_windows(&ids(&[2, 3]), &groups);
+        assert_eq!(tiles, [ids(&[2]), ids(&[3])]);
+        assert_eq!(tile_of(&tiles, &remembered), Some(1));
+        // With all of them gone there is nothing to follow.
+        assert_eq!(tile_of(&tiles, &ids(&[1, 4])), None);
+    }
+
+    #[test]
+    fn the_highlight_follows_a_window_into_and_out_of_a_group() {
+        let mut groups = Groups::default();
+        let order = ids(&[1, 2, 3]);
+        // Window 3 highlighted, then grouped with 2 (Super+g).
+        let remembered = ids(&[3]);
+        groups.group(&ids(&[2, 3])).unwrap();
+        let tiles = tile_windows(&order, &groups);
+        assert_eq!(tiles, [ids(&[1]), ids(&[2, 3])]);
+        assert_eq!(tile_of(&tiles, &remembered), Some(1));
+        // The group highlighted, its front window 2 taken out (Super+Shift+g):
+        // the highlight stays on 2.
+        let remembered = tiles[1].clone();
+        groups.group(&ids(&[3, 4])).unwrap();
+        groups.remove(WindowId(2));
+        let order = ids(&[1, 4, 2, 3]);
+        let tiles = tile_windows(&order, &groups);
+        assert_eq!(tiles, [ids(&[1]), ids(&[4, 3]), ids(&[2])]);
+        assert_eq!(tile_of(&tiles, &remembered), Some(2));
     }
 }

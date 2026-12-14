@@ -140,7 +140,9 @@ impl FocusHistory {
 }
 
 /// `order` with only the first, most recently used, member of each group.
-fn entries<G: PartialEq>(
+/// The overview calls it too, on the order with unmapped windows left out,
+/// so a group is one tile there as it is one entry in Alt+Tab.
+pub(crate) fn entries<G: PartialEq>(
     order: &[WindowId],
     group_of: impl Fn(WindowId) -> Option<G>,
 ) -> Vec<WindowId> {
@@ -339,6 +341,18 @@ mod tests {
         assert_eq!(h.step(true, group_of), Some(WindowId(3)));
         h.finish_switch();
         assert_eq!(order(&h), [3, 1, 2, 4, 5, 6]);
+    }
+
+    #[test]
+    fn a_group_is_one_entry_in_a_filtered_order() {
+        // Windows 2 and 4 are one group; 2, its most recent member, was left
+        // out of the order (as the overview leaves out unmapped windows), so
+        // the group shows once, at 4.
+        let group_of = |id: WindowId| matches!(id.0, 2 | 4).then_some('a');
+        let filtered = [1, 3, 4, 5].map(WindowId);
+        assert_eq!(entries(&filtered, group_of), [1, 3, 4, 5].map(WindowId));
+        let filtered = [1, 4, 3, 2].map(WindowId);
+        assert_eq!(entries(&filtered, group_of), [1, 4, 3].map(WindowId));
     }
 
     #[test]
