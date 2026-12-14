@@ -803,6 +803,16 @@ impl State {
 
     /// Asks each of a tile's windows, one or a whole group, to close.
     fn close_from_overview(&mut self, windows: &[WindowId]) {
+        // A group's windows go away one at a time. Forget the highlighted
+        // tile's windows so the highlight stays where the tile was, under
+        // the pointer, instead of following the last member to close to
+        // another place in the grid.
+        if windows
+            .iter()
+            .any(|id| self.overview.selected_windows.contains(id))
+        {
+            self.overview.selected_windows.clear();
+        }
         for &id in windows {
             info!(window = id.0, "window closed from the overview");
             self.close_window(id);
