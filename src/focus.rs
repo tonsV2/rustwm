@@ -197,9 +197,12 @@ pub(crate) fn switch_group_of<G>(
 /// first, then the other windows of `order` in its group, most recently used
 /// first. A window is shown once: one that is an entry of its own, or that an
 /// earlier entry already shows, is left out. Normally that changes nothing,
-/// since the snapshot was taken with the same `group_of`; but the snapshot is
+/// since the snapshot was taken with a key that agrees with `group_of` on
+/// every grouped window; but the snapshot is
 /// kept for the whole switch while groups and dialogs can change under it,
 /// and a dialog turning modal must not make two entries draw the same group.
+/// Which entry then gets the group's other windows is simply the first in
+/// the snapshot; it lasts only until Alt is let go.
 pub(crate) fn switch_windows<G: PartialEq>(
     snapshot: &[WindowId],
     order: &[WindowId],

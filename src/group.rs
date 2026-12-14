@@ -41,7 +41,7 @@ impl Groups {
             .map_or(&[], |g| g.members.as_slice())
     }
 
-    /// The windows an overview tile for `window` shows: `window` alone, or with its group's other members, in the order they have in `order` (most recently used first). Members missing from `order`, such as unmapped windows the overview leaves out, are left out. Alt+Tab adds the modal dialogs a group's windows wait on to its entry, through `State::switch_group_of`, so it calls [`focus::entry_windows`] directly.
+    /// The windows an overview tile for `window` shows: `window` alone, or with its group's other members, in the order they have in `order` (most recently used first). Members missing from `order`, such as unmapped windows the overview leaves out, are left out. Alt+Tab adds the modal dialogs a group's windows wait on to its entry, through `State::switch_group_of`, so it calls [`focus::switch_windows`].
     pub fn entry_windows(&self, window: WindowId, order: &[WindowId]) -> Vec<WindowId> {
         focus::entry_windows(window, order, |id| self.group_of(id))
     }

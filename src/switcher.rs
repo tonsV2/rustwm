@@ -4,7 +4,7 @@
 //! application's icon in its lower right corner and the application's name
 //! under it; the highlighted window's title is shown below the grid. A
 //! window group is one screen-shaped thumbnail with its members in their
-//! tiles, and the modal dialogs they wait on in front of them, the
+//! tiles, and the modal dialogs they wait on where they sit, the
 //! members' app names under it and their titles below the grid.
 //!
 //! When more windows are open than fit across the screen, they wrap onto
