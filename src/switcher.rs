@@ -414,7 +414,7 @@ impl State {
         if self.switcher_view().is_none() {
             return false;
         }
-        let Some((len, selected)) = self.focus.switch_list().map(|(ids, i)| (ids.len(), i)) else {
+        let Some((len, selected)) = self.focus.switch_position() else {
             return false;
         };
         // Turning back starts afresh, so the first notch the other way
@@ -442,7 +442,7 @@ impl State {
     /// the switcher shows, it steps through the windows as Left and Right
     /// do.
     pub fn switch_row(&mut self, down: bool) {
-        let Some((len, selected)) = self.focus.switch_list().map(|(ids, i)| (ids.len(), i)) else {
+        let Some((len, selected)) = self.focus.switch_position() else {
             self.step_switch(down);
             return;
         };
@@ -493,7 +493,7 @@ impl State {
         if !self.switcher.visible {
             return Hit::Outside;
         }
-        let Some((len, selected)) = self.focus.switch_list().map(|(ids, i)| (ids.len(), i)) else {
+        let Some((len, selected)) = self.focus.switch_position() else {
             return Hit::Outside;
         };
         let Some(geometry) = self

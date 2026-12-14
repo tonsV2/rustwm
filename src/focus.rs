@@ -46,6 +46,15 @@ impl FocusHistory {
         self.switch.is_some()
     }
 
+    /// How many entries the Alt+Tab session in progress has, and the index
+    /// of the highlighted one: [`Self::switch_list`] without building the
+    /// list, for the pointer's hit tests.
+    pub fn switch_position(&self) -> Option<(usize, usize)> {
+        self.switch
+            .as_ref()
+            .map(|switch| (switch.entries.len(), switch.index))
+    }
+
     /// The entries of the Alt+Tab session in progress, most recent first,
     /// and the index of the highlighted one. A group is its most recently
     /// used member.
@@ -132,11 +141,14 @@ impl FocusHistory {
         if let Some(switch) = &mut self.switch {
             // An entry left with no window goes; any other keeps its place,
             // its next window now standing for it.
+            // Positions are compared with the highlight as it was, so the
+            // count stays right however many entries go.
+            let selected = switch.index;
             let mut pos = 0;
             switch.entries.retain_mut(|windows| {
                 windows.retain(|&w| w != id);
                 let keep = !windows.is_empty();
-                if !keep && pos < switch.index {
+                if !keep && pos < selected {
                     switch.index -= 1;
                 }
                 pos += 1;
@@ -216,8 +228,8 @@ pub(crate) fn switch_group_of<G>(
 /// first. A window is shown once: one that is an entry of its own, or that an
 /// earlier entry already shows, is left out. Normally that changes nothing,
 /// since the snapshot was taken with a key that agrees with `group_of` on
-/// every grouped window; but the snapshot is kept for the whole switch
-/// while groups and dialogs can change under it, and a dialog turning modal
+/// every grouped window; but the list of entries is kept for the whole
+/// switch while groups and dialogs can change under it, and a dialog turning modal
 /// must not make two entries draw the same group.
 /// Which entry then gets the group's other windows is simply the first in
 /// the snapshot; it lasts only until Alt is let go.
@@ -373,7 +385,7 @@ mod tests {
         h.remove(WindowId(2));
         assert_eq!(selected(&h), Some(3));
 
-        // Removing the selected one moves on to the next in the snapshot.
+        // Removing the selected one moves on to the next entry.
         h.remove(WindowId(3));
         assert_eq!(selected(&h), Some(4));
 
