@@ -16,17 +16,15 @@ pub struct FocusHistory {
 /// An Alt+Tab session in progress, from the first Tab until Alt is released.
 #[derive(Debug)]
 struct Switch {
-    /// The MRU order when the session started, with each group of windows
-    /// standing in as its most recently used member. It is frozen so that
-    /// repeated Tab presses walk deeper instead of bouncing between two
-    /// entries.
-    snapshot: Vec<WindowId>,
-    /// For each entry of the snapshot, the windows that shared its key when
-    /// the session started, most recently used first, the entry itself
-    /// first. When the entry's window goes away during the session, the
-    /// next of these still open takes its place, so a group or a window
-    /// waiting on a closed dialog stays in the list.
-    stand_ins: Vec<Vec<WindowId>>,
+    /// The entries, most recently used first, each the windows that shared
+    /// it when the session started, most recently used first. The first
+    /// window of each is the one the entry stands for. The list is taken
+    /// when the session starts, so that repeated Tab presses walk deeper
+    /// instead of bouncing between two entries. When an entry's window goes
+    /// away during the session, the next of its windows still open takes
+    /// its place, so a group, or a window whose modal dialog closed, stays
+    /// in the list; the entry goes only with the last of them.
+    entries: Vec<Vec<WindowId>>,
     index: usize,
 }
 
@@ -51,10 +49,11 @@ impl FocusHistory {
     /// The entries of the Alt+Tab session in progress, most recent first,
     /// and the index of the highlighted one. A group is its most recently
     /// used member.
-    pub fn switch_list(&self) -> Option<(&[WindowId], usize)> {
-        self.switch
-            .as_ref()
-            .map(|switch| (switch.snapshot.as_slice(), switch.index))
+    pub fn switch_list(&self) -> Option<(Vec<WindowId>, usize)> {
+        self.switch.as_ref().map(|switch| {
+            let fronts = switch.entries.iter().map(|windows| windows[0]).collect();
+            (fronts, switch.index)
+        })
     }
 
     /// Records that `id` was focused by something other than Alt+Tab,
@@ -83,24 +82,20 @@ impl FocusHistory {
             if snapshot.len() < 2 {
                 return None;
             }
-            let stand_ins = snapshot
+            let entries = snapshot
                 .iter()
                 .map(|&entry| entry_windows(entry, &self.order, &group_of))
                 .collect();
-            self.switch = Some(Switch {
-                snapshot,
-                stand_ins,
-                index: 0,
-            });
+            self.switch = Some(Switch { entries, index: 0 });
         }
         let switch = self.switch.as_mut()?;
-        let len = switch.snapshot.len();
+        let len = switch.entries.len();
         switch.index = if forward {
             (switch.index + 1) % len
         } else {
             (switch.index + len - 1) % len
         };
-        switch.snapshot.get(switch.index).copied()
+        switch.entries.get(switch.index).map(|windows| windows[0])
     }
 
     /// Highlights entry `index` of the Alt+Tab session in progress, as when
@@ -108,7 +103,7 @@ impl FocusHistory {
     /// index past the end.
     pub fn select(&mut self, index: usize) {
         if let Some(switch) = &mut self.switch
-            && index < switch.snapshot.len()
+            && index < switch.entries.len()
         {
             switch.index = index;
         }
@@ -122,7 +117,7 @@ impl FocusHistory {
     /// Ends an Alt+Tab session, moving the selected window to the front.
     pub fn finish_switch(&mut self) {
         if let Some(switch) = self.switch.take()
-            && let Some(&id) = switch.snapshot.get(switch.index)
+            && let Some(&id) = switch.entries.get(switch.index).map(|windows| &windows[0])
         {
             self.move_to_front(id);
         }
@@ -135,24 +130,21 @@ impl FocusHistory {
         self.order.retain(|&w| w != id);
 
         if let Some(switch) = &mut self.switch {
-            for stand_ins in &mut switch.stand_ins {
-                stand_ins.retain(|&w| w != id);
-            }
-            if let Some(pos) = switch.snapshot.iter().position(|&w| w == id) {
-                match switch.stand_ins[pos].first() {
-                    Some(&next) => switch.snapshot[pos] = next,
-                    None => {
-                        switch.snapshot.remove(pos);
-                        switch.stand_ins.remove(pos);
-                        if pos < switch.index {
-                            switch.index -= 1;
-                        }
-                    }
+            // An entry left with no window goes; any other keeps its place,
+            // its next window now standing for it.
+            let mut pos = 0;
+            switch.entries.retain_mut(|windows| {
+                windows.retain(|&w| w != id);
+                let keep = !windows.is_empty();
+                if !keep && pos < switch.index {
+                    switch.index -= 1;
                 }
-            }
-            if switch.snapshot.len() < 2 {
+                pos += 1;
+                keep
+            });
+            if switch.entries.len() < 2 {
                 self.switch = None;
-            } else if switch.index >= switch.snapshot.len() {
+            } else if switch.index >= switch.entries.len() {
                 switch.index = 0;
             }
         }
@@ -190,7 +182,8 @@ pub(crate) fn entries<G: PartialEq>(
 /// gives it no group, or else every window of `order` in the same group, in
 /// that order (most recently used first). The counterpart of [`entries`]:
 /// called with the same `order` and `group_of`, each entry's windows start
-/// with the entry itself. The overview uses it for its tiles.
+/// with the entry itself. Alt+Tab uses it for the windows each entry can
+/// fall back to, the overview for its tiles.
 pub(crate) fn entry_windows<G: PartialEq>(
     first: WindowId,
     order: &[WindowId],
@@ -223,9 +216,9 @@ pub(crate) fn switch_group_of<G>(
 /// first. A window is shown once: one that is an entry of its own, or that an
 /// earlier entry already shows, is left out. Normally that changes nothing,
 /// since the snapshot was taken with a key that agrees with `group_of` on
-/// every grouped window; but the snapshot is
-/// kept for the whole switch while groups and dialogs can change under it,
-/// and a dialog turning modal must not make two entries draw the same group.
+/// every grouped window; but the snapshot is kept for the whole switch
+/// while groups and dialogs can change under it, and a dialog turning modal
+/// must not make two entries draw the same group.
 /// Which entry then gets the group's other windows is simply the first in
 /// the snapshot; it lasts only until Alt is let go.
 pub(crate) fn switch_windows<G: PartialEq>(
@@ -324,7 +317,7 @@ mod tests {
         assert_eq!(h.current(), Some(WindowId(1)));
         assert_eq!(
             h.switch_list(),
-            Some((&[WindowId(1), WindowId(2), WindowId(3)][..], 2))
+            Some((vec![WindowId(1), WindowId(2), WindowId(3)], 2))
         );
         h.finish_switch();
         assert!(!h.is_switching());
@@ -520,13 +513,13 @@ mod tests {
         let (snapshot, _) = h.switch_list().unwrap();
         assert_eq!(snapshot, [1, 7].map(WindowId));
         assert_eq!(
-            switch_windows(snapshot, h.order(), group_of),
+            switch_windows(&snapshot, h.order(), group_of),
             [vec![WindowId(1)], [7, 2, 4].map(WindowId).to_vec()]
         );
         // Without the dialog in the key, as before #116, the entry was the
         // dialog alone.
         assert_eq!(
-            switch_windows(snapshot, h.order(), groups),
+            switch_windows(&snapshot, h.order(), groups),
             [vec![WindowId(1)], vec![WindowId(7)]]
         );
     }
@@ -586,5 +579,34 @@ mod tests {
         assert_eq!(selected(&h), Some(2));
         h.finish_switch();
         assert_eq!(order(&h), [2, 1]);
+    }
+
+    #[test]
+    fn an_entry_goes_with_its_last_window() {
+        let group_of = |id: WindowId| matches!(id.0, 2 | 4).then_some('a');
+        let mut h = history(&[1, 2, 3, 4]);
+        h.step(true, group_of);
+        // A window behind the front one closes first: nothing changes.
+        h.remove(WindowId(4));
+        assert_eq!(h.switch_list(), Some(([1, 2, 3].map(WindowId).to_vec(), 1)));
+        // Then the front one: the entry goes, and the highlight on it moves
+        // to the entry that took its place.
+        h.remove(WindowId(2));
+        assert_eq!(h.switch_list(), Some(([1, 3].map(WindowId).to_vec(), 1)));
+    }
+
+    #[test]
+    fn the_highlighted_entry_falls_back_and_stepping_goes_on() {
+        let group_of = |id: WindowId| matches!(id.0, 2 | 4).then_some('a');
+        let mut h = history(&[1, 2, 3, 4]);
+        h.step(true, group_of);
+        assert_eq!(selected(&h), Some(2));
+        h.remove(WindowId(2));
+        assert_eq!(selected(&h), Some(4));
+        assert_eq!(h.step(true, group_of), Some(WindowId(3)));
+        assert_eq!(h.step(true, group_of), Some(WindowId(1)));
+        assert_eq!(h.step(true, group_of), Some(WindowId(4)));
+        h.finish_switch();
+        assert_eq!(order(&h), [4, 1, 3]);
     }
 }

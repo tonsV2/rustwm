@@ -552,7 +552,6 @@ impl State {
     /// The windows and groups to show while switching.
     fn switcher_view(&mut self) -> Option<View> {
         let (ids, selected) = self.focus.switch_list()?;
-        let ids = ids.to_vec();
         let hovered = self.hovered_entry();
         // The group half of `step_switch`'s key, so a group's entry also
         // shows the modal dialogs its windows wait on, even when the dialog,
