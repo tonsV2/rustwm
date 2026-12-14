@@ -5,7 +5,7 @@
 use tracing::info;
 
 use crate::{
-    focus::WindowId,
+    focus::{self, WindowId},
     layout::{Layout, visible_tiles},
     state::State,
 };
@@ -41,19 +41,9 @@ impl Groups {
             .map_or(&[], |g| g.members.as_slice())
     }
 
-    /// The windows an Alt+Tab entry or overview tile for `window` shows: `window` alone, or with its group's other members, in the order they have in `order` (most recently used first). Members missing from `order`, such as unmapped windows the overview leaves out, are left out.
+    /// The windows an overview tile for `window` shows: `window` alone, or with its group's other members, in the order they have in `order` (most recently used first). Members missing from `order`, such as unmapped windows the overview leaves out, are left out. Alt+Tab adds the modal dialogs a group's windows wait on to its entry, through `State::switch_group_of`, so it calls [`focus::entry_windows`] directly.
     pub fn entry_windows(&self, window: WindowId, order: &[WindowId]) -> Vec<WindowId> {
-        match self.group_of(window) {
-            Some(group) => {
-                let members = self.members(group);
-                order
-                    .iter()
-                    .copied()
-                    .filter(|id| members.contains(id))
-                    .collect()
-            }
-            None => vec![window],
-        }
+        focus::entry_windows(window, order, |id| self.group_of(id))
     }
 
     /// Puts `windows` in one group. Groups some of them are already in are merged into it, keeping the oldest group's id. Returns `None`, changing nothing, when that would leave a group of fewer than two windows.

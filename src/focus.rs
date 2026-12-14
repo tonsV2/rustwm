@@ -161,6 +161,26 @@ pub(crate) fn entries<G: PartialEq>(
         .collect()
 }
 
+/// The windows the entry at `first` shows: `first` alone when `group_of`
+/// gives it no group, or else every window of `order` in the same group, in
+/// that order (most recently used first). The counterpart of [`entries`]:
+/// called with the same `order` and `group_of`, each entry's windows start
+/// with the entry itself, so the list and what each entry draws agree.
+pub(crate) fn entry_windows<G: PartialEq>(
+    first: WindowId,
+    order: &[WindowId],
+    group_of: impl Fn(WindowId) -> Option<G>,
+) -> Vec<WindowId> {
+    match group_of(first) {
+        Some(group) => order
+            .iter()
+            .copied()
+            .filter(|&id| group_of(id).as_ref() == Some(&group))
+            .collect(),
+        None => vec![first],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -360,5 +380,71 @@ mod tests {
         let mut h = history(&[1, 2]);
         assert_eq!(h.step(true, |_| Some(())), None);
         assert!(!h.is_switching());
+    }
+
+    #[test]
+    fn entry_windows_are_the_group_in_order() {
+        // 2, 4 and 7 (say a modal dialog of 2) share one entry.
+        let group_of = |id: WindowId| matches!(id.0, 2 | 4 | 7).then_some('a');
+        let order = [7, 1, 2, 4].map(WindowId);
+        assert_eq!(
+            entry_windows(WindowId(7), &order, group_of),
+            [7, 2, 4].map(WindowId)
+        );
+        assert_eq!(entry_windows(WindowId(1), &order, group_of), [WindowId(1)]);
+        // Windows missing from the order are left out.
+        let order = [1, 4, 7].map(WindowId);
+        assert_eq!(
+            entry_windows(WindowId(4), &order, group_of),
+            [4, 7].map(WindowId)
+        );
+    }
+
+    #[test]
+    fn each_entry_starts_its_own_windows() {
+        let groupings: [fn(WindowId) -> Option<u64>; 3] = [
+            |_| None,
+            |id| matches!(id.0, 2 | 4 | 7).then_some(1),
+            |id| match id.0 {
+                1 | 5 => Some(1),
+                3 | 6 | 7 => Some(2),
+                _ => None,
+            },
+        ];
+        let orders = [
+            [7, 1, 2, 4, 3, 5, 6],
+            [1, 2, 3, 4, 5, 6, 7],
+            [6, 4, 5, 3, 1, 7, 2],
+        ];
+        for group_of in groupings {
+            for order in orders {
+                let order = order.map(WindowId);
+                let mut shown = Vec::new();
+                for entry in entries(&order, group_of) {
+                    let windows = entry_windows(entry, &order, group_of);
+                    assert_eq!(windows[0], entry);
+                    shown.extend(windows);
+                }
+                shown.sort_by_key(|w| w.0);
+                let mut all = order.to_vec();
+                all.sort_by_key(|w| w.0);
+                assert_eq!(shown, all);
+            }
+        }
+    }
+
+    #[test]
+    fn a_dialog_stands_in_for_its_group() {
+        // 2 and 4 are a group and 7 is the modal dialog 2 waits on, the most
+        // recently used: the group's entry is the dialog.
+        let group_of = |id: WindowId| matches!(id.0, 2 | 4 | 7).then_some('a');
+        let mut h = history(&[1, 7, 2, 4]);
+        assert_eq!(h.step(true, group_of), Some(WindowId(7)));
+        assert_eq!(
+            h.switch_list().map(|(list, _)| list.to_vec()),
+            Some(vec![WindowId(1), WindowId(7)])
+        );
+        h.finish_switch();
+        assert_eq!(order(&h), [7, 1, 2, 4]);
     }
 }
