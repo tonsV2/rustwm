@@ -42,13 +42,13 @@ use smithay::{
             gles::GlesRenderer,
         },
     },
-    desktop::PopupManager,
+    desktop::{PopupManager, Space, Window},
     output::Output,
     reexports::{
         calloop::timer::{TimeoutAction, Timer},
         wayland_server::protocol::wl_surface::WlSurface,
     },
-    utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Size, Transform},
+    utils::{Logical, Physical, Point, Rectangle, SERIAL_COUNTER, Size, Transform},
     wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
 };
 use tracing::warn;
@@ -58,6 +58,7 @@ use crate::{
     focus::WindowId,
     group::GroupId,
     state::State,
+    window::ManagedWindow,
 };
 
 /// How long Alt must be held after the first Tab before the switcher
@@ -134,6 +135,36 @@ pub struct Entry {
     pub name: String,
     /// The window title, which tells windows of the same application apart, or a group's titles.
     pub title: String,
+}
+
+impl Entry {
+    /// The entry for `windows`, with each window's application and title
+    /// in the same order. A single window keeps its application, for the
+    /// icon; a group has none, and lists its application names, each once,
+    /// and the titles its windows have.
+    pub(crate) fn new(windows: Vec<WindowId>, apps: Vec<AppInfo>, titles: Vec<String>) -> Entry {
+        if let [app] = apps.as_slice() {
+            return Entry {
+                name: app.name.clone(),
+                app: Some(app.clone()),
+                title: titles.concat(),
+                windows,
+            };
+        }
+        let mut names: Vec<String> = Vec::new();
+        for app in apps {
+            if !names.contains(&app.name) {
+                names.push(app.name);
+            }
+        }
+        let titles: Vec<String> = titles.into_iter().filter(|t| !t.is_empty()).collect();
+        Entry {
+            windows,
+            app: None,
+            name: names.join(", "),
+            title: titles.join(" · "),
+        }
+    }
 }
 
 /// What the switcher shows: the windows, the selected one and the one
@@ -502,18 +533,7 @@ impl State {
         let hovered = self.hovered_entry();
         let mut entries = Vec::with_capacity(ids.len());
         for id in ids {
-            let windows = match self.groups.group_of(id) {
-                Some(group) => {
-                    let members = self.groups.members(group);
-                    self.focus
-                        .order()
-                        .iter()
-                        .copied()
-                        .filter(|member| members.contains(member))
-                        .collect()
-                }
-                None => vec![id],
-            };
+            let windows = self.groups.entry_windows(id, self.focus.order());
             let mut apps = Vec::new();
             let mut titles = Vec::new();
             for &window in &windows {
@@ -522,28 +542,7 @@ impl State {
                 apps.push(self.switcher.app(&app_id));
                 titles.push(title);
             }
-            let entry = if let [app] = apps.as_slice() {
-                Entry {
-                    windows,
-                    name: app.name.clone(),
-                    app: Some(app.clone()),
-                    title: titles.concat(),
-                }
-            } else {
-                let mut names: Vec<String> = Vec::new();
-                for app in apps {
-                    if !names.contains(&app.name) {
-                        names.push(app.name);
-                    }
-                }
-                Entry {
-                    windows,
-                    app: None,
-                    name: names.join(", "),
-                    title: titles.join(" · "),
-                }
-            };
-            entries.push(entry);
+            entries.push(Entry::new(windows, apps, titles));
         }
         Some(View {
             entries,
@@ -572,7 +571,6 @@ impl State {
             screen,
             self.config.switcher.wrap,
         );
-        let output_loc = geometry.loc;
         // Whole physical pixels, so the images are not blurred.
         let origin = panel
             .origin()
@@ -605,68 +603,126 @@ impl State {
         let mut elements = vec![SwitcherElement::Image(above)];
         for slot in 0..panel.count {
             let entry = &view.entries[panel.first + slot];
-            // A window fills its thumbnail; a group's members sit where they are on the screen, drawn to scale.
-            let (area, factor) = match entry.windows.as_slice() {
-                [id] => {
-                    let Some(window) = self.windows.iter().find(|w| w.id == *id) else {
-                        continue;
-                    };
-                    // The window's own area, without client-side shadows.
-                    let size = window.window.geometry().size;
-                    let Some(thumb) = fit(panel.thumb_box(slot), size) else {
-                        continue;
-                    };
-                    (thumb, thumb.size.w / size.w as f64)
-                }
-                _ => {
-                    let Some(thumb) = panel.screen_box(slot) else {
-                        continue;
-                    };
-                    (thumb, thumb.size.w / screen.0 as f64)
-                }
-            };
-            let crop = Rectangle::new(
-                (origin.to_f64() + area.loc.to_physical(scale)).to_i32_round(),
-                area.size.to_physical(scale).to_i32_round(),
-            );
-            for id in &entry.windows {
-                let Some(window) = self.windows.iter().find(|w| w.id == *id) else {
-                    continue;
-                };
-                let Some(surface) = window.wl_surface() else {
-                    continue;
-                };
-                let window_geo = window.window.geometry();
-                let offset = match entry.windows.len() {
-                    1 => Point::default(),
-                    _ => match self.space.element_location(&window.window) {
-                        Some(loc) => (loc - output_loc).to_f64().upscale(factor),
-                        None => continue,
-                    },
-                };
-                let thumb_origin =
-                    (origin.to_f64() + (area.loc + offset).to_physical(scale)).to_i32_round();
-                let surface_location =
-                    thumb_origin - window_geo.loc.to_f64().to_physical(scale).to_i32_round();
-                let surface_elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
-                    render_elements_from_surface_tree(
-                        renderer,
-                        surface,
-                        surface_location,
-                        scale,
-                        1.0,
-                        Kind::Unspecified,
-                    );
-                elements.extend(surface_elements.into_iter().filter_map(|element| {
-                    let element = RescaleRenderElement::from_element(element, thumb_origin, factor);
-                    CropRenderElement::from_element(element, scale, crop)
-                        .map(SwitcherElement::Thumbnail)
-                }));
-            }
+            elements.extend(entry_thumbnails(
+                renderer,
+                &self.space,
+                &self.windows,
+                &entry.windows,
+                panel.thumb_box(slot),
+                origin,
+                output,
+            ));
         }
         elements.push(SwitcherElement::Image(below));
         elements
     }
+}
+
+/// The live thumbnails of an Alt+Tab entry or overview tile, front to back,
+/// fitted into `thumb`, which is in logical pixels from `origin`, for
+/// drawing on `output`. A single window fills its thumbnail, keeping its
+/// shape. A group's thumbnail is its screen scaled down, with each member
+/// where it sits on that screen, most recently used in front, so the group
+/// looks as it does on the screen. The screen is the group's own output,
+/// which may not be the one drawn on, or else `output`.
+///
+/// A free function rather than a `State` method because the renderer is
+/// borrowed mutably out of the backend while the space and the windows are
+/// read; Rust allows that for separate fields of `State`, but not through a
+/// method that borrows all of it.
+pub(crate) fn entry_thumbnails(
+    renderer: &mut GlesRenderer,
+    space: &Space<Window>,
+    windows: &[ManagedWindow],
+    entry_windows: &[WindowId],
+    thumb: Rectangle<i32, Logical>,
+    origin: Point<i32, Physical>,
+    output: &Output,
+) -> Vec<SwitcherElement> {
+    let scale = output.current_scale().fractional_scale();
+    let find = |id: WindowId| windows.iter().find(|w| w.id == id);
+    let mut elements = Vec::new();
+    // Where the windows go, how much they shrink, and for a group where
+    // its screen is, which the members' positions are measured from.
+    let (area, factor, screen_loc) = match entry_windows {
+        [id] => {
+            let Some(window) = find(*id) else {
+                return elements;
+            };
+            // The window's own area, without client-side shadows.
+            let size = window.window.geometry().size;
+            let Some(area) = fit(thumb, size) else {
+                return elements;
+            };
+            (area, area.size.w / size.w as f64, None)
+        }
+        _ => {
+            let group_output = entry_windows
+                .first()
+                .and_then(|&id| find(id))
+                .map(|w| &w.output);
+            let Some(screen) = group_output
+                .and_then(|o| space.output_geometry(o))
+                .or_else(|| space.output_geometry(output))
+            else {
+                return elements;
+            };
+            let Some((area, factor)) = screen_placement(thumb, screen.size) else {
+                return elements;
+            };
+            (area, factor, Some(screen.loc))
+        }
+    };
+    let crop = Rectangle::new(
+        (origin.to_f64() + area.loc.to_physical(scale)).to_i32_round(),
+        area.size.to_physical(scale).to_i32_round(),
+    );
+    for &id in entry_windows {
+        let Some(window) = find(id) else {
+            continue;
+        };
+        let Some(surface) = window.wl_surface() else {
+            continue;
+        };
+        let window_geo = window.window.geometry();
+        let offset = match screen_loc {
+            None => Point::default(),
+            Some(screen_loc) => match space.element_location(&window.window) {
+                Some(loc) => (loc - screen_loc).to_f64().upscale(factor),
+                None => continue,
+            },
+        };
+        let thumb_origin =
+            (origin.to_f64() + (area.loc + offset).to_physical(scale)).to_i32_round();
+        let surface_location =
+            thumb_origin - window_geo.loc.to_f64().to_physical(scale).to_i32_round();
+        let surface_elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+            render_elements_from_surface_tree(
+                renderer,
+                surface,
+                surface_location,
+                scale,
+                1.0,
+                Kind::Unspecified,
+            );
+        // Scaled down around the thumbnail's corner, then cut to the
+        // thumbnail so a member reaching off its screen stays inside.
+        elements.extend(surface_elements.into_iter().filter_map(|element| {
+            let element = RescaleRenderElement::from_element(element, thumb_origin, factor);
+            CropRenderElement::from_element(element, scale, crop).map(SwitcherElement::Thumbnail)
+        }));
+    }
+    elements
+}
+
+/// Where a group's thumbnail goes in `thumb`: a screen of size `screen`
+/// scaled down to fit, and centred, and how much it was scaled.
+pub(crate) fn screen_placement(
+    thumb: Rectangle<i32, Logical>,
+    screen: Size<i32, Logical>,
+) -> Option<(Rectangle<f64, Logical>, f64)> {
+    let area = fit(thumb, screen)?;
+    Some((area, area.size.w / screen.w as f64))
 }
 
 /// A toplevel's app id and title, empty when it has not set them.
@@ -894,7 +950,7 @@ impl Panel {
 
     /// Where a group's thumbnail, the screen scaled down, goes.
     fn screen_box(&self, slot: usize) -> Option<Rectangle<f64, Logical>> {
-        fit(self.thumb_box(slot), self.screen.into())
+        screen_placement(self.thumb_box(slot), self.screen.into()).map(|(area, _)| area)
     }
 
     fn icon(&self, slot: usize) -> Rectangle<i32, Logical> {
@@ -1906,5 +1962,55 @@ mod tests {
             )[3],
             0
         );
+    }
+
+    fn app(name: &str) -> AppInfo {
+        AppInfo {
+            name: name.into(),
+            icon: Some(name.to_lowercase()),
+        }
+    }
+
+    #[test]
+    fn a_single_window_entry_keeps_its_app() {
+        let entry = Entry::new(vec![WindowId(4)], vec![app("Firefox")], vec!["News".into()]);
+        assert_eq!(entry.windows, [WindowId(4)]);
+        assert_eq!(entry.app, Some(app("Firefox")));
+        assert_eq!(entry.name, "Firefox");
+        assert_eq!(entry.title, "News");
+    }
+
+    #[test]
+    fn a_group_entry_lists_its_apps_once_and_its_titles() {
+        let entry = Entry::new(
+            vec![WindowId(1), WindowId(2), WindowId(3)],
+            vec![app("Ghostty"), app("Firefox"), app("Ghostty")],
+            vec!["htop".into(), String::new(), "k9s".into()],
+        );
+        assert_eq!(entry.windows, [1, 2, 3].map(WindowId));
+        // No icon for a group.
+        assert_eq!(entry.app, None);
+        assert_eq!(entry.name, "Ghostty, Firefox");
+        // A window without a title adds no empty part.
+        assert_eq!(entry.title, "htop · k9s");
+    }
+
+    #[test]
+    fn screen_placement_scales_the_screen_into_the_thumbnail() {
+        let thumb = Rectangle::new((10, 20).into(), (400, 250).into());
+        let (area, factor) = screen_placement(thumb, (1600, 1000).into()).unwrap();
+        assert_eq!(factor, 0.25);
+        assert_eq!(
+            area,
+            Rectangle::new((10.0, 20.0).into(), (400.0, 250.0).into())
+        );
+        // A screen of another shape is centred.
+        let (area, factor) = screen_placement(thumb, (1000, 1000).into()).unwrap();
+        assert_eq!(factor, 0.25);
+        assert_eq!(
+            area,
+            Rectangle::new((85.0, 20.0).into(), (250.0, 250.0).into())
+        );
+        assert_eq!(screen_placement(thumb, (0, 1000).into()), None);
     }
 }
