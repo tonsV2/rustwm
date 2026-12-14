@@ -53,6 +53,7 @@ use crate::{
     apps::{self, AppInfo, DesktopApp},
     commands,
     focus::{WindowId, entries},
+    group::Groups,
     keyboard::Edit,
     layout::Direction,
     session::ChildEnv,
@@ -127,10 +128,12 @@ pub struct Overview {
     caret_image: Option<(u64, MemoryRenderBuffer)>,
     /// The highlighted window or result.
     selected: usize,
-    /// The highlighted window, so the highlight stays on it when a newly
-    /// opened window, such as a save dialog, moves it in the grid. When the
-    /// window goes away, the highlight stays at the same position instead.
-    selected_window: Option<WindowId>,
+    /// The highlighted tile's windows, front first, so the highlight stays
+    /// on them when a newly opened window, such as a save dialog, moves
+    /// them in the grid, and on what is left of a group when `Super+q`
+    /// closes its front window. When all of them go away, the highlight
+    /// stays at the same position instead.
+    selected_windows: Vec<WindowId>,
     /// The installed applications, read when the overview opens.
     apps: Vec<DesktopApp>,
     /// The last file search's results.
@@ -308,7 +311,7 @@ impl Overview {
             blink_timer: None,
             caret_image: None,
             selected: 0,
-            selected_window: None,
+            selected_windows: Vec::new(),
             apps: Vec::new(),
             files: Vec::new(),
             search_seq: 0,
@@ -497,13 +500,14 @@ impl Overview {
     /// Highlights item `index` of the last drawn scene.
     fn select(&mut self, index: usize) {
         self.selected = index;
-        self.selected_window =
-            self.scene
-                .as_ref()
-                .and_then(|scene| match &scene.items.get(index)?.item {
-                    Item::Window { entry, .. } => entry.windows.first().copied(),
-                    _ => None,
-                });
+        self.selected_windows = self
+            .scene
+            .as_ref()
+            .and_then(|scene| match &scene.items.get(index)?.item {
+                Item::Window { entry, .. } => Some(entry.windows.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
     }
 
     /// The highlighted tile's windows, all of a group's, if `pos` is on its
@@ -557,7 +561,7 @@ impl State {
         self.overview.query.clear();
         self.overview.caret = 0;
         self.overview.selected = 0;
-        self.overview.selected_window = None;
+        self.overview.selected_windows.clear();
         self.overview.files.clear();
         self.overview.apps = apps::all_apps();
         self.overview.cache = None;
@@ -579,7 +583,7 @@ impl State {
         self.overview.query.clear();
         self.overview.caret = 0;
         self.overview.selected = 0;
-        self.overview.selected_window = None;
+        self.overview.selected_windows.clear();
         self.stop_blink();
         self.overview.files.clear();
         self.overview.search_seq += 1;
@@ -615,7 +619,7 @@ impl State {
 
     fn query_changed(&mut self) {
         self.overview.selected = 0;
-        self.overview.selected_window = None;
+        self.overview.selected_windows.clear();
         self.restart_blink();
         self.search_files();
     }
@@ -867,15 +871,12 @@ impl State {
                 .copied()
                 .filter(|id| self.window(*id).is_some_and(|w| w.mapped))
                 .collect();
-            // Plain groups, not the switcher's modal dialog roots: a modal
-            // dialog keeps a tile of its own here.
-            let firsts = entries(&ids, |id| self.groups.group_of(id));
-            let mut tiles = Vec::with_capacity(firsts.len());
-            for first in firsts {
+            let mut tiles = Vec::new();
+            for tile in tile_windows(&ids, &self.groups) {
                 let mut windows = Vec::new();
                 let mut apps = Vec::new();
                 let mut titles = Vec::new();
-                for id in self.groups.entry_windows(first, &ids) {
+                for id in tile {
                     let Some(surface) = self.window(id).and_then(|w| w.wl_surface()) else {
                         continue;
                     };
@@ -887,6 +888,11 @@ impl State {
                 if !windows.is_empty() {
                     tiles.push(Entry::new(windows, apps, titles));
                 }
+            }
+            // Keep the highlight on its windows when the order changed.
+            let shown: Vec<Vec<WindowId>> = tiles.iter().map(|e| e.windows.clone()).collect();
+            if let Some(index) = tile_of(&shown, &self.overview.selected_windows) {
+                self.overview.selected = index;
             }
             let content = content_area(area);
             let (boxes, columns) = grid(tiles.len(), content, screen);
@@ -905,14 +911,6 @@ impl State {
                     item: Item::Window { entry, thumb },
                 })
                 .collect::<Vec<_>>();
-            // Keep the highlight on its window when the order changed.
-            if let Some(index) = self
-                .overview
-                .selected_window
-                .and_then(|selected| index_of_window(&items, selected))
-            {
-                self.overview.selected = index;
-            }
             let empty = items.is_empty().then_some("No open windows");
             (items, columns, empty)
         } else {
@@ -980,14 +978,14 @@ impl State {
             return Vec::new();
         };
         self.overview.selected = scene.selected;
-        // A window that went away leaves the highlight at its position, on
-        // the window that took its place.
-        self.overview.selected_window = match scene.items.get(scene.selected) {
+        // Windows that all went away leave the highlight at their position,
+        // on the tile that took their place.
+        self.overview.selected_windows = match scene.items.get(scene.selected) {
             Some(Placed {
                 item: Item::Window { entry, .. },
                 ..
-            }) => entry.windows.first().copied(),
-            _ => None,
+            }) => entry.windows.clone(),
+            _ => Vec::new(),
         };
         let scale = output.current_scale().fractional_scale();
         // Whole physical pixels, so the images are not blurred.
@@ -1063,13 +1061,27 @@ impl State {
     }
 }
 
-/// The item, of the `items` laid out, whose tile shows window `id`: its own
-/// tile, or its group's.
-fn index_of_window(items: &[Placed], id: WindowId) -> Option<usize> {
-    items.iter().position(|placed| match &placed.item {
-        Item::Window { entry, .. } => entry.windows.contains(&id),
-        _ => false,
-    })
+/// The windows of each tile, from the shown windows in `order` (most
+/// recently used first): a window alone, or a group with its members in
+/// that order, at the place of its most recent member. Plain groups, not
+/// the switcher's modal dialog roots: a modal dialog keeps a tile of its
+/// own here.
+fn tile_windows(order: &[WindowId], groups: &Groups) -> Vec<Vec<WindowId>> {
+    entries(order, |id| groups.group_of(id))
+        .into_iter()
+        .map(|first| groups.entry_windows(first, order))
+        .collect()
+}
+
+/// The tile, of `tiles` given by their windows, to keep highlighted: the
+/// one showing the first of `remembered`, the highlighted tile's windows
+/// from before, that is still shown. So the highlight follows a window
+/// into a group or out of one, and stays on a group whose front window
+/// closed. `None` when none of them is shown any more.
+fn tile_of(tiles: &[Vec<WindowId>], remembered: &[WindowId]) -> Option<usize> {
+    remembered
+        .iter()
+        .find_map(|id| tiles.iter().position(|tile| tile.contains(id)))
 }
 
 /// The name under a window's tile: its title, or a group's titles, or the
@@ -1921,16 +1933,56 @@ mod tests {
         assert_eq!(label(&window_entry(&[1, 2], None, "")), "Ghostty, Firefox");
     }
 
+    fn ids(ids: &[u64]) -> Vec<WindowId> {
+        ids.iter().map(|&id| WindowId(id)).collect()
+    }
+
     #[test]
-    fn a_window_is_found_in_its_groups_tile() {
-        let scene = window_scene(vec![
-            window_entry(&[3], Some("Files"), "Home"),
-            window_entry(&[1, 2], None, "htop · News"),
-        ]);
-        assert_eq!(index_of_window(&scene.items, WindowId(3)), Some(0));
-        assert_eq!(index_of_window(&scene.items, WindowId(1)), Some(1));
-        // Not only the group's front member.
-        assert_eq!(index_of_window(&scene.items, WindowId(2)), Some(1));
-        assert_eq!(index_of_window(&scene.items, WindowId(9)), None);
+    fn a_group_is_one_tile_at_its_most_recent_member() {
+        let mut groups = Groups::default();
+        groups.group(&ids(&[1, 3])).unwrap();
+        assert_eq!(
+            tile_windows(&ids(&[3, 2, 1]), &groups),
+            [ids(&[3, 1]), ids(&[2])]
+        );
+    }
+
+    #[test]
+    fn the_highlight_stays_on_what_is_left_of_a_group() {
+        // A and B (1 and 3) are a group, X (2) is not: tiles G{A, B}, X.
+        let mut groups = Groups::default();
+        groups.group(&ids(&[1, 3])).unwrap();
+        let tiles = tile_windows(&ids(&[1, 2, 3]), &groups);
+        assert_eq!(tiles, [ids(&[1, 3]), ids(&[2])]);
+        let remembered = tiles[0].clone();
+        // Super+q closes A, the group's front window, which dissolves the
+        // group: tiles X, B. The highlight goes to B, not to X in A's place.
+        groups.remove(WindowId(1));
+        let tiles = tile_windows(&ids(&[2, 3]), &groups);
+        assert_eq!(tiles, [ids(&[2]), ids(&[3])]);
+        assert_eq!(tile_of(&tiles, &remembered), Some(1));
+        // With all of them gone there is nothing to follow.
+        assert_eq!(tile_of(&tiles, &ids(&[1, 4])), None);
+    }
+
+    #[test]
+    fn the_highlight_follows_a_window_into_and_out_of_a_group() {
+        let mut groups = Groups::default();
+        let order = ids(&[1, 2, 3]);
+        // Window 3 highlighted, then grouped with 2 (Super+g).
+        let remembered = ids(&[3]);
+        groups.group(&ids(&[2, 3])).unwrap();
+        let tiles = tile_windows(&order, &groups);
+        assert_eq!(tiles, [ids(&[1]), ids(&[2, 3])]);
+        assert_eq!(tile_of(&tiles, &remembered), Some(1));
+        // The group highlighted, its front window 2 taken out (Super+Shift+g):
+        // the highlight stays on 2.
+        let remembered = tiles[1].clone();
+        groups.group(&ids(&[3, 4])).unwrap();
+        groups.remove(WindowId(2));
+        let order = ids(&[1, 4, 2, 3]);
+        let tiles = tile_windows(&order, &groups);
+        assert_eq!(tiles, [ids(&[1]), ids(&[4, 3]), ids(&[2])]);
+        assert_eq!(tile_of(&tiles, &remembered), Some(2));
     }
 }

@@ -124,14 +124,19 @@ render_elements! {
     Solid=SolidColorRenderElement,
 }
 
-/// One window or group in the switcher.
+/// One window or group: an entry in the switcher, or a tile in the
+/// overview.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
-    /// The window, or a group's members from front to back.
+    /// The window, or a group's members from front to back (most recently
+    /// used first). The switcher and the overview both draw them, and
+    /// picking the entry focuses the first.
     pub windows: Vec<WindowId>,
     /// The window's application; `None` for a group, which has no icon.
     pub app: Option<AppInfo>,
-    /// The application's name, or a group's application names.
+    /// The application's name, or a group's application names, under the
+    /// thumbnail in the switcher and under a title-less tile in the
+    /// overview.
     pub name: String,
     /// The window title, which tells windows of the same application apart, or a group's titles.
     pub title: String,
@@ -219,6 +224,8 @@ struct CacheKey {
     /// The layout, which also changes with the screen size and with
     /// `switcher.wrap` when the config is reloaded.
     panel: Panel,
+    /// The screen each shown group is drawn as, for its backdrop.
+    screens: Vec<Option<Size<i32, Logical>>>,
     scale: u64,
 }
 
@@ -252,10 +259,18 @@ impl Switcher {
     }
 
     /// Draws the panel and icons for `view`, or reuses the last drawing.
-    fn images(&mut self, view: &View, panel: &Panel, scale: f64) -> &Images {
+    /// `screens` has the screen each shown group is drawn as, see [`draw`].
+    fn images(
+        &mut self,
+        view: &View,
+        panel: &Panel,
+        screens: &[Option<Size<i32, Logical>>],
+        scale: f64,
+    ) -> &Images {
         let key = CacheKey {
             view: view.clone(),
             panel: panel.clone(),
+            screens: screens.to_vec(),
             scale: scale.to_bits(),
         };
         let stale = self.cache.as_ref().is_none_or(|(cached, _)| *cached != key);
@@ -276,7 +291,7 @@ impl Switcher {
                 })
                 .collect();
             let font = self.font.get_or_insert_with(load_font).as_ref();
-            let (below, above) = draw(font, view, panel, &icons, scale);
+            let (below, above) = draw(font, view, panel, &icons, screens, scale);
             let buffer = |image: Image| {
                 MemoryRenderBuffer::from_slice(
                     &image.pixels,
@@ -578,7 +593,18 @@ impl State {
             .to_physical(scale)
             .to_i32_round::<i32>();
 
-        let images = self.switcher.images(&view, &panel, scale);
+        // The screen each shown group is drawn as: the same one
+        // `entry_thumbnails` places its members on, so the backdrop and the
+        // members agree when the group is on another output.
+        let screens: Vec<Option<Size<i32, Logical>>> = view.entries
+            [panel.first..panel.first + panel.count]
+            .iter()
+            .map(|entry| match entry.windows.as_slice() {
+                [_] => None,
+                group => group_screen(&self.space, &self.windows, group, output).map(|r| r.size),
+            })
+            .collect();
+        let images = self.switcher.images(&view, &panel, &screens, scale);
         let renderer = self.backend.renderer();
         let image_element = |renderer: &mut GlesRenderer, buffer: &MemoryRenderBuffer| {
             MemoryRenderBufferRenderElement::from_buffer(
@@ -623,8 +649,7 @@ impl State {
 /// drawing on `output`. A single window fills its thumbnail, keeping its
 /// shape. A group's thumbnail is its screen scaled down, with each member
 /// where it sits on that screen, most recently used in front, so the group
-/// looks as it does on the screen. The screen is the group's own output,
-/// which may not be the one drawn on, or else `output`.
+/// looks as it does on the screen. The screen is [`group_screen`].
 ///
 /// A free function rather than a `State` method because the renderer is
 /// borrowed mutably out of the backend while the space and the windows are
@@ -657,14 +682,7 @@ pub(crate) fn entry_thumbnails(
             (area, area.size.w / size.w as f64, None)
         }
         _ => {
-            let group_output = entry_windows
-                .first()
-                .and_then(|&id| find(id))
-                .map(|w| &w.output);
-            let Some(screen) = group_output
-                .and_then(|o| space.output_geometry(o))
-                .or_else(|| space.output_geometry(output))
-            else {
+            let Some(screen) = group_screen(space, windows, entry_windows, output) else {
                 return elements;
             };
             let Some((area, factor)) = screen_placement(thumb, screen.size) else {
@@ -715,6 +733,24 @@ pub(crate) fn entry_thumbnails(
     elements
 }
 
+/// Where a group with `entry_windows` is on the screen: the geometry of its
+/// own output, its first member's, which may not be the `output` drawn on,
+/// or else that of `output`.
+pub(crate) fn group_screen(
+    space: &Space<Window>,
+    windows: &[ManagedWindow],
+    entry_windows: &[WindowId],
+    output: &Output,
+) -> Option<Rectangle<i32, Logical>> {
+    let group_output = entry_windows
+        .first()
+        .and_then(|&id| windows.iter().find(|w| w.id == id))
+        .map(|w| &w.output);
+    group_output
+        .and_then(|o| space.output_geometry(o))
+        .or_else(|| space.output_geometry(output))
+}
+
 /// Where a group's thumbnail goes in `thumb`: a screen of size `screen`
 /// scaled down to fit, and centred, and how much it was scaled.
 pub(crate) fn screen_placement(
@@ -763,7 +799,7 @@ struct Panel {
     /// The room for the arrow at each end, between the padding and the
     /// tiles: none when every window is shown.
     edge_width: i32,
-    /// The screen's logical size, the shape of a group's thumbnail.
+    /// The logical size of the screen the panel is centred on.
     screen: (i32, i32),
 }
 
@@ -948,9 +984,14 @@ impl Panel {
         )
     }
 
-    /// Where a group's thumbnail, the screen scaled down, goes.
-    fn screen_box(&self, slot: usize) -> Option<Rectangle<f64, Logical>> {
-        screen_placement(self.thumb_box(slot), self.screen.into()).map(|(area, _)| area)
+    /// Where the thumbnail of a group in `slot`, its `screen` scaled down,
+    /// goes.
+    fn screen_box(
+        &self,
+        slot: usize,
+        screen: Size<i32, Logical>,
+    ) -> Option<Rectangle<f64, Logical>> {
+        screen_placement(self.thumb_box(slot), screen).map(|(area, _)| area)
     }
 
     fn icon(&self, slot: usize) -> Rectangle<i32, Logical> {
@@ -1048,12 +1089,15 @@ pub(crate) fn image_src(size: Size<i32, Logical>, scale: f64) -> Rectangle<f64, 
 
 /// Draws the panel (background, highlight and text) and, separately, the
 /// icons that go on top of the thumbnails. `icons` has one entry per shown
-/// window.
+/// window. `screens` has, per shown window, the screen a group is drawn
+/// as, which its backdrop takes the shape of; a group without one gets no
+/// backdrop, as its members are not drawn either.
 fn draw(
     font: Option<&Font>,
     view: &View,
     panel: &Panel,
     icons: &[Option<&Pixmap>],
+    screens: &[Option<Size<i32, Logical>>],
     scale: f64,
 ) -> (Image, Image) {
     let width = (panel.width as f64 * scale).round() as i32;
@@ -1094,7 +1138,12 @@ fn draw(
         let icon = rect(panel.icon(slot));
         match (&entry.app, icons.get(slot).copied().flatten()) {
             (None, _) => {
-                if let Some(screen) = panel.screen_box(slot) {
+                if let Some(screen) = screens
+                    .get(slot)
+                    .copied()
+                    .flatten()
+                    .and_then(|screen| panel.screen_box(slot, screen))
+                {
                     let screen = (
                         screen.loc.x as f32 * s,
                         screen.loc.y as f32 * s,
@@ -1800,7 +1849,7 @@ mod tests {
     #[test]
     fn arrows_are_drawn_only_towards_hidden_windows() {
         let panel = Panel::new(20, 0, (1000, 800), false);
-        let (below, _) = draw(None, &view(20, 0), &panel, &[], 1.0);
+        let (below, _) = draw(None, &view(20, 0), &panel, &[], &[], 1.0);
         let arrow = |x: i32| pixel(&below, x, PADDING + TILE_PADDING + THUMB_HEIGHT / 2)[0];
         let left = PADDING + EDGE_WIDTH / 2;
         let right = panel.width - PADDING - EDGE_WIDTH / 2;
@@ -1854,7 +1903,7 @@ mod tests {
     fn image_src_covers_the_whole_image() {
         let panel = Panel::new(3, 0, (1920, 1080), false);
         let view = view(3, 0);
-        let (below, _) = draw(None, &view, &panel, &[None, None, None], 1.25);
+        let (below, _) = draw(None, &view, &panel, &[None, None, None], &[], 1.25);
         let src = image_src((panel.width, panel.height).into(), 1.25);
         assert_eq!(
             (src.size.w as i32, src.size.h as i32),
@@ -1865,7 +1914,7 @@ mod tests {
     #[test]
     fn images_follow_panel_size_and_scale() {
         let panel = Panel::new(3, 1, (1920, 1080), false);
-        let (below, above) = draw(None, &view(3, 1), &panel, &[], 1.25);
+        let (below, above) = draw(None, &view(3, 1), &panel, &[], &[], 1.25);
         assert_eq!(below.width, (panel.width as f64 * 1.25).round() as i32);
         assert_eq!(below.height, (panel.height as f64 * 1.25).round() as i32);
         assert_eq!((above.width, above.height), (below.width, below.height));
@@ -1874,7 +1923,7 @@ mod tests {
     #[test]
     fn corners_are_transparent_and_middle_is_opaque() {
         let panel = Panel::new(2, 0, (1920, 1080), false);
-        let (below, _) = draw(None, &view(2, 0), &panel, &[], 1.0);
+        let (below, _) = draw(None, &view(2, 0), &panel, &[], &[], 1.0);
         assert_eq!(pixel(&below, 0, 0)[3], 0);
         assert!(pixel(&below, below.width / 2, below.height / 2)[3] > 200);
     }
@@ -1883,7 +1932,7 @@ mod tests {
     fn highlight_follows_selection() {
         let brightness = |selected| {
             let panel = Panel::new(2, selected, (1920, 1080), false);
-            let (below, _) = draw(None, &view(2, selected), &panel, &[], 1.0);
+            let (below, _) = draw(None, &view(2, selected), &panel, &[], &[], 1.0);
             // Inside the first tile, next to its thumbnail.
             pixel(&below, PADDING + 4, PADDING + 4)[0]
         };
@@ -1898,7 +1947,7 @@ mod tests {
                 hovered,
                 ..view(3, 0)
             };
-            let (below, _) = draw(None, &view, &panel, &[], 1.0);
+            let (below, _) = draw(None, &view, &panel, &[], &[], 1.0);
             // Inside the tile, next to its thumbnail.
             pixel(&below, panel.tile(slot).loc.x + 4, PADDING + 4)[0]
         };
@@ -1915,7 +1964,7 @@ mod tests {
         let panel = Panel::new(2, 0, (1920, 1080), false);
         let mut red = Pixmap::new(ICON_SIZE as u32, ICON_SIZE as u32).unwrap();
         red.fill(resvg::tiny_skia::Color::from_rgba8(255, 0, 0, 255));
-        let (_, above) = draw(None, &view(2, 0), &panel, &[Some(&red), None], 1.0);
+        let (_, above) = draw(None, &view(2, 0), &panel, &[Some(&red), None], &[], 1.0);
 
         let centre = |slot| {
             let icon = panel.icon(slot);
@@ -1945,12 +1994,13 @@ mod tests {
             name: "Ghostty".into(),
             title: "htop · k9s".into(),
         };
-        let (below, above) = draw(None, &view, &panel, &[None, None], 1.0);
+        let screens = [Some((1600, 1000).into()), None];
+        let (below, above) = draw(None, &view, &panel, &[None, None], &screens, 1.0);
 
-        let screen = panel.screen_box(0).unwrap();
+        let screen = panel.screen_box(0, (1600, 1000).into()).unwrap();
         assert_eq!(screen.size.w / screen.size.h, 1.6);
         let middle = screen.loc + screen.size.downscale(2.0).to_point();
-        let (plain_below, _) = draw(None, &plain, &panel, &[None, None], 1.0);
+        let (plain_below, _) = draw(None, &plain, &panel, &[None, None], &[], 1.0);
         let at = |image: &Image| pixel(image, middle.x as i32, middle.y as i32)[0];
         assert!(at(&below) < at(&plain_below));
         let icon = panel.icon(0);
@@ -2012,5 +2062,33 @@ mod tests {
             Rectangle::new((85.0, 20.0).into(), (250.0, 250.0).into())
         );
         assert_eq!(screen_placement(thumb, (0, 1000).into()), None);
+    }
+
+    #[test]
+    fn a_groups_backdrop_has_the_shape_of_its_own_screen() {
+        // Drawn on a 1600x1000 output, the group is on a square one.
+        let panel = Panel::new(2, 1, (1600, 1000), false);
+        let mut view = view(2, 1);
+        view.entries[0] = Entry {
+            windows: vec![WindowId(7), WindowId(8)],
+            app: None,
+            name: "Ghostty".into(),
+            title: String::new(),
+        };
+        let screens = [Some((1000, 1000).into()), None];
+        let (below, _) = draw(None, &view, &panel, &[None, None], &screens, 1.0);
+        let square = panel.screen_box(0, (1000, 1000).into()).unwrap();
+        assert_eq!(square.size.w, square.size.h);
+        let wide = panel.screen_box(0, (1600, 1000).into()).unwrap();
+        let y = (square.loc.y + square.size.h / 2.0) as i32;
+        let dark = |x: f64| pixel(&below, x as i32, y)[0];
+        // Darker inside the square than beside it, where a backdrop of the
+        // drawn output's shape would still be.
+        let inside = dark(square.loc.x + square.size.w / 2.0);
+        let beside = dark(wide.loc.x + 2.0);
+        assert!(inside < beside, "{inside} {beside}");
+        // Without a screen there is no backdrop.
+        let (bare, _) = draw(None, &view, &panel, &[None, None], &[], 1.0);
+        assert!(pixel(&bare, (square.loc.x + square.size.w / 2.0) as i32, y)[0] > inside);
     }
 }
