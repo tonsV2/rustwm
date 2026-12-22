@@ -14,12 +14,13 @@ Settings live in `~/.config/rustwm/config.toml`. Copy [resources/config.toml](..
 | `commands.brightness_up`, `brightness_down` | `brightnessctl -e -n1 set +5%`, `… 5%-` | Brightness keys |
 | `commands.volume_up`, `volume_down`, `volume_mute` | `rustwm-volume up 5`, `rustwm-volume down 5`, `wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle` | Volume keys |
 | `commands.mic_mute` | `wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle` | Microphone mute key |
-| `commands.screenshot` | `mkdir -p ~/Pictures/Screenshots && grim ~/Pictures/Screenshots/Screenshot-$(date +%Y-%m-%d-%H%M%S).png` | Print key |
+| `commands.screenshot` | `mkdir -p ~/Pictures/Screenshots && grim ~/Pictures/Screenshots/Screenshot-$(date +%Y-%m-%d-%H%M%S).png` | Print key, except with just Shift or just Alt held (see `screenshot.directory`) |
 | `commands.screenshot_area` | `area="$(slurp)" && … grim -g "$area" …` | Area screenshot for `Super+Shift+s` |
 | `commands.terminal` | `rustwm-terminal` | Terminal for `Super+Return` |
 | `commands.file_manager` | `xdg-open "$HOME"` | File manager for `Super+f` |
 | `commands.browser` | `gtk-launch "$(xdg-settings get default-web-browser)"` | Browser for `Super+b` |
 | `commands.lock` | `swaylock -f -c 000000 --indicator-idle-visible` | Screen locker for `Super+l` |
+| `screenshot.directory` | `Screenshots` in the pictures directory (`xdg-user-dir PICTURES`), or else `~/Pictures/Screenshots` | Where `Shift+Print` and `Alt+Print` save screenshots. `~` or `$HOME` at the start is your home directory. Created if missing |
 | `lock.fade_ms` | `10000` | How long the screen takes to fade to black before an idle timeout longer than that, such as swayidle's lock, fires, in milliseconds. `0` leaves the screen as it is until the lock |
 | `osd.enabled` | `true` | Show the brightness and volume level after a key press; turn off if you run your own indicator (swayosd, wob) |
 | `autostart.commands` | none | Commands started once rustwm is ready, such as swayidle; they stop when rustwm exits |

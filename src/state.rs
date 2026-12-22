@@ -89,6 +89,7 @@ use crate::{
     osd::Osd,
     overview::Overview,
     panel::Panel,
+    screenshot::Screenshots,
     session::ChildEnv,
     switcher::Switcher,
     udev::UdevData,
@@ -284,6 +285,8 @@ pub struct State {
     pub end_session: EndSession,
     /// Asks logind about suspending, restarting and powering off.
     pub logind: Logind,
+    /// Saves screenshots to files.
+    pub screenshots: Screenshots,
 }
 
 impl State {
@@ -371,6 +374,7 @@ impl State {
         let overview = Overview::new(&event_loop.handle())?;
         let hosted = backend.kind().hosted();
         let logind = Logind::new(&event_loop.handle(), hosted)?;
+        let screenshots = Screenshots::new(&event_loop.handle())?;
 
         Ok(Self {
             start_time: Instant::now(),
@@ -444,6 +448,7 @@ impl State {
             night_light: NightLight::default(),
             end_session: EndSession::new(hosted),
             logind,
+            screenshots,
         })
     }
 

@@ -16,6 +16,8 @@ mod wlr_foreign_toplevel;
 mod xdg_activation;
 mod xdg_shell;
 
+use std::{os::fd::OwnedFd, sync::Arc};
+
 use smithay::{
     backend::{allocator::dmabuf::Dmabuf, renderer::ImportDma},
     delegate_alpha_modifier, delegate_content_type, delegate_cursor_shape, delegate_data_control,
@@ -33,7 +35,7 @@ use smithay::{
         fractional_scale::{FractionalScaleHandler, with_fractional_scale},
         output::OutputHandler,
         selection::{
-            SelectionHandler,
+            SelectionHandler, SelectionTarget,
             data_device::{
                 ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
                 set_data_device_focus,
@@ -59,7 +61,10 @@ pub use virtual_pointer::VirtualPointers;
 pub use wlr_foreign_toplevel::WlrForeignToplevelState;
 pub use xdg_shell::handle_commit as handle_xdg_commit;
 
-use crate::state::State;
+use crate::{
+    screenshot::{PNG_MIME, send_png},
+    state::State,
+};
 
 impl SeatHandler for State {
     type KeyboardFocus = WlSurface;
@@ -84,8 +89,24 @@ impl SeatHandler for State {
 }
 delegate_seat!(State);
 
+/// The compositor's own clipboard content is always a screenshot. Smithay
+/// keeps it with the selection, so the bytes are freed when something else is
+/// copied.
 impl SelectionHandler for State {
-    type SelectionUserData = ();
+    type SelectionUserData = Arc<[u8]>;
+
+    fn send_selection(
+        &mut self,
+        _target: SelectionTarget,
+        mime_type: String,
+        fd: OwnedFd,
+        _seat: Seat<Self>,
+        png: &Arc<[u8]>,
+    ) {
+        if mime_type == PNG_MIME {
+            send_png(png.clone(), fd);
+        }
+    }
 }
 
 impl DataDeviceHandler for State {

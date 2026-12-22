@@ -60,6 +60,10 @@ TOML
 fi
 
 export XDG_CONFIG_HOME="$tmp"
+# Screenshots go here unless the config sets screenshot.directory, never to the
+# user's own pictures: xdg-user-dir finds no user-dirs.dirs in the scratch config
+# and then uses this variable.
+export XDG_PICTURES_DIR="$tmp/Pictures"
 export RUSTWM_BACKEND=headless
 
 cd "$root"

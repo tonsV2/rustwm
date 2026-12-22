@@ -57,6 +57,10 @@ browser = 'gtk-launch "$(xdg-settings get default-web-browser)"'
 # `-f` returns once the screen is locked, `-c` sets the colour, and the ring is shown all along rather than only while typing, so the lock screen is visibly lit when a key or the touchpad brings it up.
 lock = "swaylock -f -c 000000 --indicator-idle-visible"
 
+[screenshot]
+# Where Shift+Print (the screen) and Alt+Print (the focused window) save screenshots; created if missing. `~` or `$HOME` at the start is your home directory. Without this line it is Screenshots in the pictures directory (`xdg-user-dir PICTURES`).
+# directory = "~/Pictures/Screenshots"
+
 [switcher]
 # Wrap the Alt+Tab switcher's windows onto more rows, so every window shows at once. false keeps one row that scrolls.
 wrap = true

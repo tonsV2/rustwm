@@ -27,6 +27,7 @@ mod overview;
 mod panel;
 mod reload;
 mod rfkill;
+mod screenshot;
 mod security;
 mod session;
 mod state;
