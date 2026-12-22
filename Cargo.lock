@@ -1653,6 +1653,7 @@ dependencies = [
  "serde_json",
  "smithay",
  "toml",
+ "toml_edit",
  "tracing",
  "tracing-subscriber",
  "xcursor",
@@ -2048,6 +2049,7 @@ dependencies = [
  "indexmap",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 
