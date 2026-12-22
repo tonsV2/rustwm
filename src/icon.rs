@@ -10,14 +10,13 @@ use serde::Serialize;
 
 use crate::apps;
 
-/// The largest side of an icon image a client may set, in pixels. Bigger
-/// ones are ignored.
-pub const MAX_SIDE: u32 = 1024;
-/// Images are scaled down to this side when they are set, which is plenty
-/// for the icons rustwm draws, so a client cannot make it hold much memory.
-const KEPT_SIDE: u32 = 256;
+/// The largest side of an icon image a client may set, in pixels, which is
+/// plenty for the icons rustwm draws. Bigger ones are ignored, so setting an
+/// icon copies at most `MAX_IMAGES` of these and never scales on the event
+/// loop.
+pub const MAX_SIDE: u32 = 256;
 /// The most images kept of one icon.
-pub const MAX_IMAGES: usize = 16;
+pub const MAX_IMAGES: usize = 8;
 
 /// The icon a window set for itself. Two icons are equal only when they are
 /// the same one: setting an icon always makes a new one, so comparing them
@@ -61,7 +60,6 @@ impl WindowIcon {
         if name.is_none() && images.is_empty() {
             return None;
         }
-        let images = images.into_iter().filter_map(shrink).collect();
         Some(Self(Rc::new(IconData { name, images })))
     }
 
@@ -135,13 +133,6 @@ fn side(image: &Pixmap) -> u32 {
     image.width().max(image.height())
 }
 
-fn shrink(image: Pixmap) -> Option<Pixmap> {
-    if side(&image) <= KEPT_SIDE {
-        return Some(image);
-    }
-    apps::fit_pixmap(&image, KEPT_SIDE)
-}
-
 /// The image that looks best at `size`: the smallest at least that big, or
 /// else the biggest.
 fn best_image(images: &[Pixmap], size: u32) -> Option<&Pixmap> {
@@ -204,12 +195,6 @@ mod tests {
         assert_eq!(best(64), Some(64));
         assert_eq!(best(200), Some(128));
         assert!(best_image(&[], 48).is_none());
-    }
-
-    #[test]
-    fn big_images_are_shrunk_when_set() {
-        let icon = WindowIcon::new(None, vec![image(MAX_SIDE), image(48)]).unwrap();
-        assert_eq!(icon.state().sizes, [KEPT_SIDE, 48]);
     }
 
     #[test]

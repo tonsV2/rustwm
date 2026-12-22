@@ -7,8 +7,10 @@
 //! interfaces are implemented here.
 
 use std::{
+    collections::HashMap,
     ptr,
-    sync::{Mutex, PoisonError},
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant},
 };
 
 use resvg::tiny_skia::Pixmap;
@@ -23,6 +25,7 @@ use smithay::{
         },
         wayland_server::{
             Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
+            backend::ClientId,
             delegate_dispatch, delegate_global_dispatch,
             protocol::{wl_buffer::WlBuffer, wl_shm, wl_surface::WlSurface},
         },
@@ -40,8 +43,46 @@ use crate::{
 /// switcher's and overview's, at scales 1 and 2.
 const ICON_SIZES: [i32; 3] = [24, 48, 96];
 
+/// How many bytes of icon images one client may have copied per
+/// `BUDGET_PERIOD`: 8 icons of the most and biggest images a second, far
+/// more than any app changes its icon, while a flood of `set_icon` requests
+/// cannot keep the event loop copying.
+const BUDGET_BYTES: usize = 8 * MAX_IMAGES * (MAX_SIDE as usize).pow(2) * 4;
+const BUDGET_PERIOD: Duration = Duration::from_secs(1);
+
 /// Handles the protocol's requests for a compositor state `D`.
 pub struct ToplevelIconManager;
+
+/// Each client's icon budget, shared by every manager object, since a
+/// client can bind many.
+#[derive(Debug, Default, Clone)]
+pub struct IconBudgets(Arc<Mutex<Budgets<ClientId>>>);
+
+/// The bytes of icon images each client had copied in its current period,
+/// and when that began.
+#[derive(Debug)]
+struct Budgets<K>(HashMap<K, (Instant, usize)>);
+
+impl<K> Default for Budgets<K> {
+    fn default() -> Self {
+        Self(HashMap::new())
+    }
+}
+
+impl<K: std::hash::Hash + Eq> Budgets<K> {
+    /// Takes `bytes` from `client`'s budget at `now`; `false`, taking
+    /// nothing, when they do not fit what is left of it.
+    fn take(&mut self, client: K, bytes: usize, now: Instant) -> bool {
+        self.0
+            .retain(|_, (start, _)| now.duration_since(*start) < BUDGET_PERIOD);
+        let (_, spent) = self.0.entry(client).or_insert((now, 0));
+        if *spent + bytes > BUDGET_BYTES {
+            return false;
+        }
+        *spent += bytes;
+        true
+    }
+}
 
 pub trait ToplevelIconHandler {
     /// The client set `icon` on `toplevel`, or unset it with `None`, from
@@ -68,18 +109,18 @@ struct IconBuffer {
 impl ToplevelIconManager {
     pub fn create_global<D>(dh: &DisplayHandle)
     where
-        D: GlobalDispatch<XdgToplevelIconManagerV1, ()>
-            + Dispatch<XdgToplevelIconManagerV1, ()>
+        D: GlobalDispatch<XdgToplevelIconManagerV1, IconBudgets>
+            + Dispatch<XdgToplevelIconManagerV1, IconBudgets>
             + 'static,
     {
-        dh.create_global::<D, XdgToplevelIconManagerV1, ()>(1, ());
+        dh.create_global::<D, XdgToplevelIconManagerV1, _>(1, IconBudgets::default());
     }
 }
 
-impl<D> GlobalDispatch<XdgToplevelIconManagerV1, (), D> for ToplevelIconManager
+impl<D> GlobalDispatch<XdgToplevelIconManagerV1, IconBudgets, D> for ToplevelIconManager
 where
-    D: GlobalDispatch<XdgToplevelIconManagerV1, ()>
-        + Dispatch<XdgToplevelIconManagerV1, ()>
+    D: GlobalDispatch<XdgToplevelIconManagerV1, IconBudgets>
+        + Dispatch<XdgToplevelIconManagerV1, IconBudgets>
         + 'static,
 {
     fn bind(
@@ -87,10 +128,10 @@ where
         _dh: &DisplayHandle,
         _client: &Client,
         resource: New<XdgToplevelIconManagerV1>,
-        _data: &(),
+        budgets: &IconBudgets,
         data_init: &mut DataInit<'_, D>,
     ) {
-        let manager = data_init.init(resource, ());
+        let manager = data_init.init(resource, budgets.clone());
         for size in ICON_SIZES {
             manager.icon_size(size);
         }
@@ -98,19 +139,19 @@ where
     }
 }
 
-impl<D> Dispatch<XdgToplevelIconManagerV1, (), D> for ToplevelIconManager
+impl<D> Dispatch<XdgToplevelIconManagerV1, IconBudgets, D> for ToplevelIconManager
 where
-    D: Dispatch<XdgToplevelIconManagerV1, ()>
+    D: Dispatch<XdgToplevelIconManagerV1, IconBudgets>
         + Dispatch<XdgToplevelIconV1, Mutex<IconRequest>>
         + ToplevelIconHandler
         + 'static,
 {
     fn request(
         state: &mut D,
-        _client: &Client,
+        client: &Client,
         _manager: &XdgToplevelIconManagerV1,
         request: xdg_toplevel_icon_manager_v1::Request,
-        _data: &(),
+        budgets: &IconBudgets,
         _dh: &DisplayHandle,
         data_init: &mut DataInit<'_, D>,
     ) {
@@ -119,14 +160,22 @@ where
                 data_init.init(id, Mutex::default());
             }
             xdg_toplevel_icon_manager_v1::Request::SetIcon { toplevel, icon } => {
-                let icon = icon
+                let request = icon
                     .as_ref()
-                    .and_then(|icon| icon.data::<Mutex<IconRequest>>())
-                    .and_then(|request| {
+                    .and_then(|icon| icon.data::<Mutex<IconRequest>>());
+                let icon = match request {
+                    Some(request) => {
                         let mut request = request.lock().unwrap_or_else(PoisonError::into_inner);
                         request.immutable = true;
+                        let mut budgets = budgets.0.lock().unwrap_or_else(PoisonError::into_inner);
+                        if !budgets.take(client.id(), request.bytes(), Instant::now()) {
+                            debug!("window icon ignored: its client sets icons too fast");
+                            return;
+                        }
                         request.window_icon()
-                    });
+                    }
+                    None => None,
+                };
                 state.toplevel_icon_set(&toplevel, icon);
             }
             _ => {}
@@ -179,11 +228,29 @@ where
 }
 
 impl IconRequest {
-    /// Adds an image, replacing one of the same size and scale.
+    /// Adds an image, replacing one of the same size and scale. Images
+    /// bigger than `MAX_SIDE` and those past `MAX_IMAGES` are ignored, which
+    /// the protocol allows.
     fn add_buffer(&mut self, new: IconBuffer) {
+        if u32::try_from(new.side).is_ok_and(|side| side > MAX_SIDE) {
+            debug!(side = new.side, "too big a window icon image ignored");
+            return;
+        }
         self.buffers
             .retain(|old| (old.side, old.scale) != (new.side, new.scale));
+        if self.buffers.len() >= MAX_IMAGES {
+            debug!("window icon image past the most kept ignored");
+            return;
+        }
         self.buffers.push(new);
+    }
+
+    /// The most bytes setting the icon copies.
+    fn bytes(&self) -> usize {
+        self.buffers
+            .iter()
+            .map(|image| usize::try_from(image.side).unwrap_or(0).pow(2) * 4)
+            .sum()
     }
 
     /// Copies the icon. The pixels are copied when the icon is set rather
@@ -193,7 +260,6 @@ impl IconRequest {
         let images = self
             .buffers
             .iter()
-            .take(MAX_IMAGES)
             .filter_map(|image| copy_image(&image.buffer))
             .collect();
         WindowIcon::new(self.name.clone(), images)
@@ -219,8 +285,8 @@ impl ToplevelIconHandler for State {
         }
     }
 }
-delegate_global_dispatch!(State: [XdgToplevelIconManagerV1: ()] => ToplevelIconManager);
-delegate_dispatch!(State: [XdgToplevelIconManagerV1: ()] => ToplevelIconManager);
+delegate_global_dispatch!(State: [XdgToplevelIconManagerV1: IconBudgets] => ToplevelIconManager);
+delegate_dispatch!(State: [XdgToplevelIconManagerV1: IconBudgets] => ToplevelIconManager);
 delegate_dispatch!(State: [XdgToplevelIconV1: Mutex<IconRequest>] => ToplevelIconManager);
 
 impl State {
@@ -380,8 +446,8 @@ mod tests {
     delegate_compositor!(Server);
     delegate_shm!(Server);
     delegate_xdg_shell!(Server);
-    delegate_global_dispatch!(Server: [XdgToplevelIconManagerV1: ()] => ToplevelIconManager);
-    delegate_dispatch!(Server: [XdgToplevelIconManagerV1: ()] => ToplevelIconManager);
+    delegate_global_dispatch!(Server: [XdgToplevelIconManagerV1: IconBudgets] => ToplevelIconManager);
+    delegate_dispatch!(Server: [XdgToplevelIconManagerV1: IconBudgets] => ToplevelIconManager);
     delegate_dispatch!(Server: [XdgToplevelIconV1: Mutex<IconRequest>] => ToplevelIconManager);
 
     struct TestClient;
@@ -449,8 +515,52 @@ mod tests {
         queue.roundtrip(&mut TestClient).unwrap();
     }
 
-    #[test]
-    fn icons_arrive_as_pixels_by_name_and_unset() {
+    /// Sets an icon with a too big image and more images than are kept,
+    /// then floods the biggest icons, then unsets the icon.
+    fn flood_icons(stream: UnixStream) {
+        let connection = Connection::from_socket(stream).unwrap();
+        let (globals, mut queue) = registry_queue_init::<TestClient>(&connection).unwrap();
+        let qh = queue.handle();
+        let compositor: client::wl_compositor::WlCompositor = globals.bind(&qh, 1..=4, ()).unwrap();
+        let shm: client::wl_shm::WlShm = globals.bind(&qh, 1..=1, ()).unwrap();
+        let wm_base: xdg_wm_base::XdgWmBase = globals.bind(&qh, 1..=1, ()).unwrap();
+        let icons: xdg_toplevel_icon_manager_v1::XdgToplevelIconManagerV1 =
+            globals.bind(&qh, 1..=1, ()).unwrap();
+        let surface = compositor.create_surface(&qh, ());
+        let toplevel = wm_base
+            .get_xdg_surface(&surface, &qh, ())
+            .get_toplevel(&qh, ());
+
+        let big = MAX_SIDE as i32 + 1;
+        let len = big * big * 4;
+        let file = tempfile::tempfile().unwrap();
+        file.set_len(len as u64).unwrap();
+        let pool = shm.create_pool(file.as_fd(), len, &qh, ());
+        let format = client::wl_shm::Format::Argb8888;
+        let too_big = pool.create_buffer(0, big, big, big * 4, format, &qh, ());
+        let side = MAX_SIDE as i32;
+        let biggest = pool.create_buffer(0, side, side, side * 4, format, &qh, ());
+
+        let first = icons.create_icon(&qh, ());
+        first.add_buffer(&too_big, 1);
+        for scale in 1..=MAX_IMAGES as i32 + 2 {
+            first.add_buffer(&biggest, scale);
+        }
+        icons.set_icon(&toplevel, Some(&first));
+        for _ in 0..30 {
+            let icon = icons.create_icon(&qh, ());
+            for scale in 1..=MAX_IMAGES as i32 {
+                icon.add_buffer(&biggest, scale);
+            }
+            icons.set_icon(&toplevel, Some(&icon));
+            icon.destroy();
+            queue.flush().unwrap();
+        }
+        icons.set_icon(&toplevel, None);
+        queue.roundtrip(&mut TestClient).unwrap();
+    }
+
+    fn run(set: fn(UnixStream)) -> Vec<Option<WindowIcon>> {
         let mut display = Display::<Server>::new().unwrap();
         let mut dh = display.handle();
         let mut server = Server {
@@ -464,16 +574,47 @@ mod tests {
         let (server_end, client_end) = UnixStream::pair().unwrap();
         dh.insert_client(server_end, Arc::new(ClientState::default()))
             .unwrap();
-        let client = thread::spawn(move || set_icons(client_end));
+        let client = thread::spawn(move || set(client_end));
         while !client.is_finished() {
             display.dispatch_clients(&mut server).unwrap();
             display.flush_clients().unwrap();
             thread::sleep(Duration::from_millis(1));
         }
         client.join().unwrap();
+        server.icons
+    }
 
-        let [Some(pixels), Some(named), None] = server.icons.as_slice() else {
-            panic!("unexpected icons: {:?}", server.icons);
+    #[test]
+    fn big_and_extra_images_are_ignored_and_floods_dropped() {
+        let icons = run(flood_icons);
+        let Some(Some(first)) = icons.first() else {
+            panic!("no first icon: {icons:?}");
+        };
+        let expected = serde_json::json!({"name": null, "sizes": vec![MAX_SIDE; MAX_IMAGES]});
+        assert_eq!(serde_json::to_value(first.state()).unwrap(), expected);
+        // 8 of the biggest icons fit a period's budget; a slow test run
+        // may span a second period.
+        let set = icons.iter().filter(|icon| icon.is_some()).count();
+        assert!((8..=16).contains(&set), "{set} icons set");
+        assert!(icons.last().unwrap().is_none());
+    }
+
+    #[test]
+    fn budget_refills_after_its_period() {
+        let mut budgets = Budgets::default();
+        let start = Instant::now();
+        assert!(budgets.take(1, BUDGET_BYTES, start));
+        assert!(!budgets.take(1, 1, start + BUDGET_PERIOD / 2));
+        assert!(budgets.take(2, 1, start), "another client has its own");
+        assert!(budgets.take(1, 1, start + BUDGET_PERIOD));
+        assert!(!budgets.take(1, BUDGET_BYTES, start + BUDGET_PERIOD));
+    }
+
+    #[test]
+    fn icons_arrive_as_pixels_by_name_and_unset() {
+        let icons = run(set_icons);
+        let [Some(pixels), Some(named), None] = icons.as_slice() else {
+            panic!("unexpected icons: {icons:?}");
         };
         let drawn = IconCache::default()
             .window_icon(Some(pixels), None, 2)
