@@ -90,8 +90,10 @@ impl State {
         let Some(mut grab) = self.layer_menu.take() else {
             return;
         };
+        // Also when something else already took the keyboard grab away,
+        // so the menu does not stay on screen without one.
+        grab.ungrab(PopupUngrabStrategy::All);
         if self.holds_keyboard(&grab) {
-            grab.ungrab(PopupUngrabStrategy::All);
             self.release_grabs();
         }
     }
@@ -134,6 +136,7 @@ impl State {
         let Some(root) = self
             .layer_menu
             .as_ref()
+            .filter(|grab| grab.has_ended())
             .and_then(|grab| grab.current_grab())
             .filter(|root| root.is_alive())
         else {
