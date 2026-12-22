@@ -585,6 +585,8 @@ impl State {
         self.overview.selected = 0;
         self.overview.selected_windows.clear();
         self.stop_blink();
+        // Before the panel, which stays on screen while it has a menu.
+        self.close_layer_menu();
         self.overview.files.clear();
         self.overview.search_seq += 1;
         self.overview.scene = None;
@@ -762,9 +764,10 @@ impl State {
         self.overview_pointer_moved(pos);
     }
 
-    /// Highlights the item under the pointer.
+    /// Highlights the item under the pointer, unless the panel or one of its
+    /// popups covers it there.
     pub fn overview_pointer_moved(&mut self, pos: Point<f64, Logical>) {
-        if !self.overview.open {
+        if !self.overview.open || self.surface_under(pos).is_some() {
             return;
         }
         if let Some(index) = self.overview.item_at(pos) {
@@ -775,9 +778,11 @@ impl State {
     /// A left click in the overview takes the item under the pointer, or
     /// closes the highlighted tile's windows when it is on its close button;
     /// a middle click on a tile closes its windows. Returns whether the
-    /// click was the overview's; clicks on the panel are not.
+    /// click was the overview's; clicks on the panel are not, nor is any
+    /// click while a menu of the panel is open, since one outside the menu
+    /// only closes it.
     pub fn overview_click(&mut self, pos: Point<f64, Logical>, button: u32) -> bool {
-        if !self.overview.open || self.surface_under(pos).is_some() {
+        if !self.overview.open || self.surface_under(pos).is_some() || self.layer_menu_open() {
             return false;
         }
         if button == BTN_LEFT

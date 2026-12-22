@@ -253,6 +253,11 @@ pub struct Bindings {
     /// Whether the overview's search has text. The caller sets this before
     /// each key; with text, Left, Right and Escape work on the text.
     pub overview_text: bool,
+    /// Whether a menu of the panel, open in front of the overview, has the
+    /// keyboard. The caller sets this before each key. While it does, keys
+    /// go to the menu instead of the overview, except the ones in
+    /// [`menu_action`] and the Super tap.
+    pub overview_menu: bool,
     /// Whether the end-session dialog takes the keys. The caller sets this
     /// before each key. While it does, no key reaches a window and the
     /// Super shortcuts are off; only the keys in [`dialog_action`] work.
@@ -300,6 +305,9 @@ impl Bindings {
             return Outcome::forward(None);
         }
         self.super_tap = false;
+        if self.overview && self.overview_menu {
+            return self.consume(keycode, menu_action(key, mods));
+        }
         if self.overview {
             self.suppressed.insert(keycode);
             let action = self
@@ -442,6 +450,18 @@ fn overview_action(key: Key, mods: Mods, text: bool) -> Option<Action> {
         Key::End => edit(Edit::End),
         Key::Char(_) | Key::Digit(_) | Key::Other => Some(Action::OverviewType),
         Key::Super | Key::Alt | Key::F4 => None,
+    }
+}
+
+/// What a key does while a menu of the panel has the keyboard in front of
+/// the overview: only the keys that work everywhere do anything, and the
+/// menu gets the rest.
+fn menu_action(key: Key, mods: Mods) -> Option<Action> {
+    match key {
+        Key::Backspace if mods.ctrl && mods.alt => Some(Action::Quit),
+        Key::SwitchVt(vt) => Some(Action::SwitchVt(vt)),
+        Key::Command(command) => Some(Action::Run(command)),
+        _ => None,
     }
 }
 
@@ -765,6 +785,81 @@ mod tests {
         );
         b.key(A, Key::Char('a'), false, logo());
         assert_eq!(b.key(SUPER, Key::Super, false, none()).action, None);
+    }
+
+    #[test]
+    fn a_menu_over_the_overview_gets_the_keys() {
+        let mut b = Bindings {
+            overview: true,
+            overview_menu: true,
+            ..Bindings::default()
+        };
+        let forwarded = [
+            (UP, Key::Arrow(Direction::Up), none()),
+            (LEFT, Key::Arrow(Direction::Left), none()),
+            (RETURN, Key::Return, none()),
+            (ESCAPE, Key::Escape, none()),
+            (TAB, Key::Tab, none()),
+            (A, Key::Char('a'), none()),
+            (Q, Key::Char('q'), logo()),
+        ];
+        for (keycode, key, mods) in forwarded {
+            assert_eq!(
+                b.key(keycode, key, true, mods),
+                Outcome::forward(None),
+                "{key:?}"
+            );
+            assert_eq!(
+                b.key(keycode, key, false, mods),
+                Outcome::forward(None),
+                "{key:?}"
+            );
+        }
+        let everywhere = [
+            (BACKSPACE, Key::Backspace, ctrl_alt(), Action::Quit),
+            (F2, Key::SwitchVt(2), ctrl_alt(), Action::SwitchVt(2)),
+            (
+                VOLUME_UP,
+                Key::Command(Command::VolumeUp),
+                none(),
+                Action::Run(Command::VolumeUp),
+            ),
+        ];
+        for (keycode, key, mods, action) in everywhere {
+            assert_eq!(
+                b.key(keycode, key, true, mods),
+                Outcome::intercept(Some(action)),
+                "{key:?}"
+            );
+            assert_eq!(
+                b.key(keycode, key, false, mods),
+                Outcome::intercept(None),
+                "{key:?}"
+            );
+        }
+        b.key(SUPER, Key::Super, true, logo());
+        assert_eq!(
+            b.key(SUPER, Key::Super, false, none()).action,
+            Some(Action::ToggleOverview)
+        );
+    }
+
+    #[test]
+    fn the_overview_gets_the_keys_back_when_its_menu_closes() {
+        let mut b = Bindings {
+            overview: true,
+            overview_menu: true,
+            ..Bindings::default()
+        };
+        // Escape closes the menu while it is held; its release does nothing
+        // to the overview.
+        b.key(ESCAPE, Key::Escape, true, none());
+        b.overview_menu = false;
+        assert_eq!(b.key(ESCAPE, Key::Escape, false, none()).action, None);
+        assert_eq!(
+            b.key(ESCAPE, Key::Escape, true, none()),
+            Outcome::intercept(Some(Action::CloseOverview))
+        );
     }
 
     #[test]
