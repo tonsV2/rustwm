@@ -22,7 +22,10 @@ pub fn directory(configured: Option<&str>) -> anyhow::Result<PathBuf> {
         .context("HOME is not set")?;
     Ok(match configured {
         Some(directory) if !directory.is_empty() => expand_home(directory, &home),
-        _ => default_directory(xdg_pictures(), &home),
+        _ => default_directory(
+            env_pictures(env::var_os("XDG_PICTURES_DIR")).or_else(xdg_pictures),
+            &home,
+        ),
     })
 }
 
@@ -46,6 +49,12 @@ fn default_directory(pictures: Option<PathBuf>, home: &Path) -> PathBuf {
         .filter(|pictures| pictures.is_absolute() && pictures != home)
         .unwrap_or_else(|| home.join("Pictures"))
         .join("Screenshots")
+}
+
+/// `XDG_PICTURES_DIR` from the environment wins over `user-dirs.dirs`, as
+/// the XDG spec has it; not every `xdg-user-dir` honours it.
+fn env_pictures(value: Option<OsString>) -> Option<PathBuf> {
+    value.filter(|dir| !dir.is_empty()).map(PathBuf::from)
 }
 
 fn xdg_pictures() -> Option<PathBuf> {
@@ -155,6 +164,16 @@ mod tests {
         assert_eq!(default(Some("")), fallback);
         assert_eq!(default(Some("/home/me")), fallback);
         assert_eq!(default(Some("/home/me/")), fallback);
+    }
+
+    #[test]
+    fn pictures_variable_counts_when_set() {
+        assert_eq!(
+            env_pictures(Some("/tmp/scratch/Pictures".into())),
+            Some(PathBuf::from("/tmp/scratch/Pictures"))
+        );
+        assert_eq!(env_pictures(Some("".into())), None);
+        assert_eq!(env_pictures(None), None);
     }
 
     #[test]
