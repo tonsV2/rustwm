@@ -207,7 +207,7 @@ impl State {
         TestState {
             outputs,
             windows: self.windows.iter().map(|w| self.window_state(w)).collect(),
-            focus: self.focus.current().map(|id| id.0),
+            focus: self.focused_window().map(|id| id.0),
             keyboard_focus: self.keyboard_focus_kind(),
             overview: self.overview.state(),
             switching: self.focus.is_switching(),

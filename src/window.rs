@@ -27,8 +27,12 @@ pub struct ManagedWindow {
     /// the output until the user snaps them.
     pub layout: Option<Layout>,
     pub output: Output,
-    /// Whether the client has attached a buffer, so the window is shown.
+    /// Whether the client has attached a buffer, so there is a window to
+    /// show and list. See [`Self::on_screen`] for whether it is shown.
     pub mapped: bool,
+    /// Taken off the screen until the user picks it again (see
+    /// `crate::minimize`). Only ever set on a mapped window.
+    pub minimized: bool,
     /// The tile a group member was zoomed to full screen from, which the next Super+arrow puts it back in.
     pub unzoomed: Option<Layout>,
     /// The client asked to cover the whole output, as a video player does, until it asks to leave or the user snaps it.
@@ -39,6 +43,12 @@ pub struct ManagedWindow {
 }
 
 impl ManagedWindow {
+    /// Whether the window has its place on the screen, though other windows
+    /// may cover it.
+    pub fn on_screen(&self) -> bool {
+        self.mapped && !self.minimized
+    }
+
     pub fn wl_surface(&self) -> Option<&WlSurface> {
         self.window.toplevel().map(|t| t.wl_surface())
     }
@@ -111,6 +121,7 @@ pub struct WindowState {
     app_id: String,
     title: String,
     mapped: bool,
+    minimized: bool,
     layout: Option<Layout>,
     fullscreen: bool,
     /// Where the window is in the space; `None` while it is not in it.
@@ -134,6 +145,7 @@ impl State {
             app_id,
             title,
             mapped: window.mapped,
+            minimized: window.minimized,
             layout: window.layout,
             fullscreen: window.fullscreen,
             geometry,

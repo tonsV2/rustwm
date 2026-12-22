@@ -150,7 +150,7 @@ impl State {
     /// The parts of window `id` on `output` that no window, panel or other
     /// layer surface in front of it covers, in global logical coordinates.
     fn visible_areas(&self, id: WindowId, output: &Output) -> Vec<Rectangle<i32, Logical>> {
-        let Some(window) = self.window(id).filter(|w| w.mapped) else {
+        let Some(window) = self.window(id).filter(|w| w.on_screen()) else {
             return Vec::new();
         };
         let Some(geometry) = self.space.element_geometry(&window.window) else {
@@ -190,11 +190,12 @@ impl XdgSystemBellHandler for State {
         if let Some(popup) = root.as_ref().and_then(|s| self.popups.find_popup(s)) {
             root = find_popup_root_surface(&popup).ok();
         }
-        // A window not shown yet has nothing to flash; the screen does.
+        // A window not shown yet, or minimized, has nothing to flash; the
+        // screen does.
         let window = root
             .as_ref()
             .and_then(|surface| self.window_for_surface(surface))
-            .filter(|w| w.mapped)
+            .filter(|w| w.on_screen())
             .map(|w| w.id);
         let flashed = self.bell.ring(window, Instant::now());
         debug!(window = window.map(|id| id.0), flashed, "bell rang");

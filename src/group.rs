@@ -134,12 +134,11 @@ impl State {
         info!(window = id.0, "window taken out of its group");
     }
 
-    /// Focuses the next or previous member of the focused window's group, in reading order of where they sit on screen.
+    /// Focuses the next or previous member of the focused window's group, in reading order of where they sit on screen. A minimized member takes its turn where it would sit, and comes back.
     pub fn cycle_group(&mut self, forward: bool) {
         // A focused modal dialog cycles for the grouped window it belongs to.
         let Some(current) = self
-            .focus
-            .current()
+            .focused_window()
             .and_then(|id| self.grouped_window_of(id))
         else {
             return;
@@ -152,8 +151,8 @@ impl State {
             .members(group)
             .iter()
             .filter_map(|&id| {
-                let window = self.window(id).filter(|w| w.mapped)?;
-                let loc = self.space.element_location(&window.window)?;
+                self.window(id).filter(|w| w.mapped)?;
+                let loc = self.resting_location(id)?;
                 Some((id, (loc.y, loc.x)))
             })
             .collect();

@@ -33,6 +33,10 @@ impl FocusHistory {
     ///
     /// While Alt+Tab is held this stays the window focused before the
     /// switch; the highlighted entry only takes focus when Alt is released.
+    ///
+    /// Minimized windows are last in the order, so this is a minimized
+    /// window only when every window is; `State::focused_window` leaves it
+    /// out then.
     pub fn current(&self) -> Option<WindowId> {
         self.order.first().copied()
     }
@@ -87,14 +91,10 @@ impl FocusHistory {
         group_of: impl Fn(WindowId) -> Option<G>,
     ) -> Option<WindowId> {
         if self.switch.is_none() {
-            let snapshot = entries(&self.order, &group_of);
-            if snapshot.len() < 2 {
+            let entries = self.switch_entries(group_of);
+            if entries.len() < 2 {
                 return None;
             }
-            let entries = snapshot
-                .iter()
-                .map(|&entry| entry_windows(entry, &self.order, &group_of))
-                .collect();
             self.switch = Some(Switch { entries, index: 0 });
         }
         let switch = self.switch.as_mut()?;
@@ -105,6 +105,40 @@ impl FocusHistory {
             (switch.index + len - 1) % len
         };
         switch.entries.get(switch.index).map(|windows| windows[0])
+    }
+
+    /// Starts an Alt+Tab session while no window has the focus, because all
+    /// are minimized. The first entry is then not where the user already is,
+    /// so the highlight starts on it (or on the last, backwards), and a
+    /// single entry is enough. Goes on as [`Self::step`] during a session.
+    pub fn step_from_nothing<G: PartialEq>(
+        &mut self,
+        forward: bool,
+        group_of: impl Fn(WindowId) -> Option<G>,
+    ) -> Option<WindowId> {
+        if self.is_switching() {
+            return self.step(forward, group_of);
+        }
+        let entries = self.switch_entries(group_of);
+        let index = if forward {
+            0
+        } else {
+            entries.len().saturating_sub(1)
+        };
+        let highlighted = entries.get(index)?[0];
+        self.switch = Some(Switch { entries, index });
+        Some(highlighted)
+    }
+
+    /// The entries of an Alt+Tab session starting now.
+    fn switch_entries<G: PartialEq>(
+        &self,
+        group_of: impl Fn(WindowId) -> Option<G>,
+    ) -> Vec<Vec<WindowId>> {
+        entries(&self.order, &group_of)
+            .into_iter()
+            .map(|entry| entry_windows(entry, &self.order, &group_of))
+            .collect()
     }
 
     /// Highlights entry `index` of the Alt+Tab session in progress, as when
@@ -124,11 +158,28 @@ impl FocusHistory {
     }
 
     /// Ends an Alt+Tab session, moving the selected window to the front.
-    pub fn finish_switch(&mut self) {
-        if let Some(switch) = self.switch.take()
-            && let Some(&id) = switch.entries.get(switch.index).map(|windows| &windows[0])
-        {
-            self.move_to_front(id);
+    /// Returns the windows of the selected entry, that window first.
+    pub fn finish_switch(&mut self) -> Option<Vec<WindowId>> {
+        let mut switch = self.switch.take()?;
+        if switch.index >= switch.entries.len() {
+            return None;
+        }
+        let windows = switch.entries.swap_remove(switch.index);
+        self.move_to_front(windows[0]);
+        Some(windows)
+    }
+
+    /// Records that `id` was minimized: it becomes the least recently used.
+    ///
+    /// An Alt+Tab session keeps its entries in place, so the highlight does
+    /// not jump, but in an entry with several windows another one now stands
+    /// for it.
+    pub fn demote(&mut self, id: WindowId) {
+        move_to_back(&mut self.order, id);
+        if let Some(switch) = &mut self.switch {
+            for windows in &mut switch.entries {
+                move_to_back(windows, id);
+            }
         }
     }
 
@@ -165,6 +216,14 @@ impl FocusHistory {
     fn move_to_front(&mut self, id: WindowId) {
         self.order.retain(|&w| w != id);
         self.order.insert(0, id);
+    }
+}
+
+/// Moves `id` to the end of `windows`, if it is in there.
+fn move_to_back(windows: &mut Vec<WindowId>, id: WindowId) {
+    if let Some(pos) = windows.iter().position(|&w| w == id) {
+        windows.remove(pos);
+        windows.push(id);
     }
 }
 
@@ -420,6 +479,63 @@ mod tests {
         h.promote(WindowId(3));
         assert!(!h.is_switching());
         assert_eq!(order(&h), [3, 1, 2]);
+    }
+
+    #[test]
+    fn demote_moves_to_the_back() {
+        let mut h = history(&[1, 2, 3]);
+        h.demote(WindowId(1));
+        assert_eq!(order(&h), [2, 3, 1]);
+        assert_eq!(h.current(), Some(WindowId(2)));
+        // One further back keeps the focus where it is.
+        h.demote(WindowId(3));
+        assert_eq!(order(&h), [2, 1, 3]);
+        // A window the history does not know is not added.
+        h.demote(WindowId(9));
+        assert_eq!(order(&h), [2, 1, 3]);
+    }
+
+    #[test]
+    fn demote_during_a_switch_keeps_the_list_and_the_highlight() {
+        let mut h = history(&[1, 2, 3]);
+        h.step(true, ungrouped);
+        h.demote(WindowId(2));
+        assert_eq!(h.switch_list(), Some(([1, 2, 3].map(WindowId).to_vec(), 1)));
+        assert_eq!(h.finish_switch(), Some(vec![WindowId(2)]));
+        assert_eq!(order(&h), [2, 1, 3]);
+    }
+
+    #[test]
+    fn a_demoted_group_member_hands_its_entry_to_the_next() {
+        let group_of = |id: WindowId| matches!(id.0, 2 | 4).then_some('a');
+        let mut h = history(&[1, 2, 3, 4]);
+        h.step(true, group_of);
+        h.demote(WindowId(2));
+        assert_eq!(h.switch_list(), Some(([1, 4, 3].map(WindowId).to_vec(), 1)));
+        assert_eq!(h.finish_switch(), Some([4, 2].map(WindowId).to_vec()));
+        assert_eq!(order(&h), [4, 1, 3, 2]);
+        // A new session has the group once too, at the member not demoted.
+        h.step(true, group_of);
+        assert_eq!(h.switch_list(), Some(([4, 1, 3].map(WindowId).to_vec(), 1)));
+    }
+
+    #[test]
+    fn switching_from_nothing_starts_on_the_first_entry() {
+        let mut h = history(&[1, 2, 3]);
+        assert_eq!(h.step_from_nothing(true, ungrouped), Some(WindowId(1)));
+        assert_eq!(h.step_from_nothing(true, ungrouped), Some(WindowId(2)));
+        h.cancel_switch();
+        assert_eq!(h.step_from_nothing(false, ungrouped), Some(WindowId(3)));
+        h.cancel_switch();
+
+        let mut h = history(&[1]);
+        assert_eq!(h.step_from_nothing(true, ungrouped), Some(WindowId(1)));
+        assert_eq!(h.step_from_nothing(true, ungrouped), Some(WindowId(1)));
+        assert_eq!(h.finish_switch(), Some(vec![WindowId(1)]));
+
+        let mut h = history(&[]);
+        assert_eq!(h.step_from_nothing(true, ungrouped), None);
+        assert!(!h.is_switching());
     }
 
     #[test]
