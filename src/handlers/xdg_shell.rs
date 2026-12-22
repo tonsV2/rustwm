@@ -103,6 +103,7 @@ impl XdgShellHandler for State {
         let Ok(root) = find_popup_root_surface(&kind) else {
             return;
         };
+        let of_layer = self.layer_for_surface(&root).is_some();
         let Ok(mut grab) = self.popups.grab_popup(root, kind, &seat, serial) else {
             return;
         };
@@ -127,6 +128,9 @@ impl XdgShellHandler for State {
                 return;
             }
             pointer.set_grab(self, PopupPointerGrab::new(&grab), serial, Focus::Keep);
+        }
+        if of_layer {
+            self.layer_menu = Some(grab);
         }
     }
 

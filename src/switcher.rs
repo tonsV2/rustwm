@@ -121,6 +121,8 @@ render_elements! {
     Thumbnail=CropRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>>,
     /// A surface drawn as it is, such as the panel sliding in.
     Surface=WaylandSurfaceRenderElement<GlesRenderer>,
+    /// A surface cut to an area, such as a menu in front of the overview.
+    Cropped=CropRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>,
     /// A flat colour, such as the fade to black over the whole screen.
     Solid=SolidColorRenderElement,
 }

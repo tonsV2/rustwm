@@ -16,6 +16,7 @@ mod headless;
 mod input;
 mod keyboard;
 mod keymap;
+mod layer_popup;
 mod layout;
 mod logind;
 mod minimize;

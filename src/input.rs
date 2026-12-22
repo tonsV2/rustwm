@@ -177,6 +177,9 @@ impl State {
             self.stop_key_repeat();
         }
 
+        // Read here because the filter below runs with the keyboard locked.
+        self.bindings.overview_menu = self.layer_menu_open();
+
         // The filter runs after xkb has applied this key, so `mods` already
         // reflects it: on Super's release, `logo` is false.
         let mut action = None;

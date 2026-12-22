@@ -11,7 +11,8 @@ use anyhow::Context;
 use smithay::{
     backend::renderer::gles::GlesRenderer,
     desktop::{
-        LayerSurface, PopupManager, Space, Window, WindowSurfaceType, layer_map_for_output,
+        LayerSurface, PopupGrab, PopupManager, Space, Window, WindowSurfaceType,
+        layer_map_for_output,
         utils::{send_frames_surface_tree, under_from_surface_tree},
     },
     input::{
@@ -249,6 +250,8 @@ pub struct State {
     /// A layer surface that has taken keyboard focus. While set, it keeps
     /// focus over windows.
     pub layer_focus: Option<WlSurface>,
+    /// The grab of a layer surface's open menu, such as a tray icon's.
+    pub layer_menu: Option<PopupGrab<State>>,
     /// The screen lock (ext-session-lock). While locked, only the lock
     /// screen is drawn and gets input.
     pub screen_lock: ScreenLock,
@@ -407,6 +410,7 @@ impl State {
             panel: Panel::default(),
             config,
             layer_focus: None,
+            layer_menu: None,
             screen_lock: ScreenLock::default(),
             idle_inhibitors: Vec::new(),
             fade: Fade::default(),
@@ -424,6 +428,7 @@ impl State {
     pub fn after_dispatch(&mut self) {
         self.space.refresh();
         self.popups.cleanup();
+        self.after_layer_menu();
         self.update_idle_inhibit();
         self.end_session_after_dispatch();
         if let Err(err) = self.display_handle.flush_clients() {
