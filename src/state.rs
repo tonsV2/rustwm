@@ -457,6 +457,7 @@ impl State {
         self.after_layer_menu();
         self.update_idle_inhibit();
         self.end_session_after_dispatch();
+        self.carry_out_taskbar_requests();
         self.refresh_taskbars();
         if let Err(err) = self.display_handle.flush_clients() {
             warn!(%err, "failed to flush clients");

@@ -7,9 +7,18 @@
 //! (`super::foreign_toplevel`), which calls in here whenever its own list
 //! changes.
 
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
+
 use smithay::{
     desktop::find_popup_root_surface,
     reexports::{
+        calloop::{
+            RegistrationToken,
+            timer::{TimeoutAction, Timer},
+        },
         wayland_protocols_wlr::foreign_toplevel::v1::server::{
             zwlr_foreign_toplevel_handle_v1::{
                 self, EVT_PARENT_SINCE, State as ToplevelState, ZwlrForeignToplevelHandleV1,
@@ -32,11 +41,22 @@ const VERSION: u32 = 3;
 /// The version that added full screen to the states.
 const FULLSCREEN_SINCE: u32 = 2;
 
+/// How often taskbar requests may change one window. Far above the pace of
+/// clicks, but a client flooding requests no longer stalls the compositor,
+/// nor floods the window's own client with focus and configure events until
+/// its buffer overflows and it is disconnected.
+const REQUEST_INTERVAL: Duration = Duration::from_millis(50);
+
 /// The taskbars listening, and what each was told about every window.
 #[derive(Debug, Default)]
 pub struct WlrForeignToplevelState {
     managers: Vec<ZwlrForeignToplevelManagerV1>,
     entries: Vec<Entry>,
+    /// Requests waiting for [`State::carry_out_taskbar_requests`].
+    pending: HashMap<WindowId, Pending>,
+    throttle: Throttle,
+    /// Wakes the loop when a throttled window may change again.
+    timer: Option<RegistrationToken>,
 }
 
 impl WlrForeignToplevelState {
@@ -63,6 +83,66 @@ struct Details {
     /// The client's own `wl_output` objects for the window's output.
     outputs: Vec<WlOutput>,
     parent: Option<ZwlrForeignToplevelHandleV1>,
+}
+
+/// What taskbars asked of one window since its last change. A later request
+/// replaces an earlier one of the same kind: of a burst of activate and
+/// minimize, only the last matters.
+#[derive(Debug, Default, PartialEq)]
+struct Pending {
+    focus: Option<FocusRequest>,
+    fullscreen: Option<bool>,
+    maximize: bool,
+    close: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum FocusRequest {
+    Activate,
+    Minimize,
+    Unminimize,
+}
+
+impl Pending {
+    /// Returns false for requests that change nothing.
+    fn add(&mut self, request: zwlr_foreign_toplevel_handle_v1::Request) -> bool {
+        use zwlr_foreign_toplevel_handle_v1::Request;
+
+        match request {
+            Request::Activate { .. } => self.focus = Some(FocusRequest::Activate),
+            Request::SetMinimized => self.focus = Some(FocusRequest::Minimize),
+            Request::UnsetMinimized => self.focus = Some(FocusRequest::Unminimize),
+            Request::Close => self.close = true,
+            Request::SetMaximized => self.maximize = true,
+            // The requested output is ignored: there is only one.
+            Request::SetFullscreen { .. } => self.fullscreen = Some(true),
+            Request::UnsetFullscreen => self.fullscreen = Some(false),
+            // Windows have no floating state for `unset_maximized` to go
+            // back to, and nothing animates towards `set_rectangle`.
+            _ => return false,
+        }
+        true
+    }
+}
+
+/// When each window last changed for a taskbar.
+#[derive(Debug, Default)]
+struct Throttle {
+    last: HashMap<WindowId, Instant>,
+}
+
+impl Throttle {
+    /// When window `id` may change again, or `None` if it may now.
+    fn due(&self, id: WindowId, now: Instant) -> Option<Instant> {
+        let due = *self.last.get(&id)? + REQUEST_INTERVAL;
+        (due > now).then_some(due)
+    }
+
+    fn changed(&mut self, id: WindowId, now: Instant) {
+        self.last.insert(id, now);
+        self.last
+            .retain(|_, &mut last| now.duration_since(last) < REQUEST_INTERVAL);
+    }
 }
 
 impl Entry {
@@ -113,6 +193,7 @@ impl State {
     }
 
     pub fn withdraw_from_taskbars(&mut self, id: WindowId) {
+        self.wlr_foreign_toplevel.pending.remove(&id);
         self.wlr_foreign_toplevel.entries.retain(|entry| {
             if entry.window == id {
                 entry.handle.closed();
@@ -220,10 +301,66 @@ impl State {
         self.wlr_foreign_toplevel.entries.push(entry);
     }
 
-    /// Carries out what a taskbar asked for window `id`.
+    /// Queues what a taskbar asked for window `id`, for
+    /// [`Self::carry_out_taskbar_requests`].
     fn taskbar_request(&mut self, id: WindowId, request: zwlr_foreign_toplevel_handle_v1::Request) {
-        use zwlr_foreign_toplevel_handle_v1::Request;
+        if self.is_locked() || self.end_session.is_modal() {
+            return;
+        }
+        let pending = &mut self.wlr_foreign_toplevel.pending;
+        let window = pending.entry(id).or_default();
+        if !window.add(request) && *window == Pending::default() {
+            pending.remove(&id);
+        }
+    }
 
+    /// Carries out the queued taskbar requests of every window that has not
+    /// changed for one in the last [`REQUEST_INTERVAL`]; the others wait for
+    /// a timer. Run after each dispatch.
+    pub fn carry_out_taskbar_requests(&mut self) {
+        let taskbars = &mut self.wlr_foreign_toplevel;
+        if taskbars.pending.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let mut next_due: Option<Instant> = None;
+        let mut ready = Vec::new();
+        taskbars.pending.retain(|&id, pending| {
+            if let Some(due) = taskbars.throttle.due(id, now) {
+                next_due = Some(next_due.map_or(due, |next| next.min(due)));
+                return true;
+            }
+            ready.push((id, std::mem::take(pending)));
+            false
+        });
+        for (id, pending) in ready {
+            self.wlr_foreign_toplevel.throttle.changed(id, now);
+            self.carry_out_taskbar_request(id, pending);
+        }
+        if let Some(due) = next_due {
+            self.wake_for_taskbar_requests(due);
+        }
+    }
+
+    fn wake_for_taskbar_requests(&mut self, due: Instant) {
+        if let Some(token) = self.wlr_foreign_toplevel.timer.take() {
+            self.loop_handle.remove(token);
+        }
+        // Nothing to do in the callback: the requests are carried out after
+        // the dispatch that runs it.
+        let inserted = self
+            .loop_handle
+            .insert_source(Timer::from_deadline(due), |_, _, state| {
+                state.wlr_foreign_toplevel.timer = None;
+                TimeoutAction::Drop
+            });
+        match inserted {
+            Ok(token) => self.wlr_foreign_toplevel.timer = Some(token),
+            Err(err) => warn!(%err, "failed to schedule taskbar requests"),
+        }
+    }
+
+    fn carry_out_taskbar_request(&mut self, id: WindowId, pending: Pending) {
         if self.is_locked() || self.end_session.is_modal() {
             return;
         }
@@ -232,22 +369,25 @@ impl State {
         let Some(window) = self.window(id).filter(|w| w.mapped).cloned() else {
             return;
         };
-        match request {
-            Request::Activate { .. } => {
+        if pending.close {
+            self.close_window(id);
+            return;
+        }
+        if let Some(fullscreen) = pending.fullscreen {
+            self.set_window_fullscreen(&window, fullscreen);
+        }
+        if pending.maximize {
+            self.set_layout(id, Layout::Fullscreen);
+        }
+        match pending.focus {
+            Some(FocusRequest::Activate) => {
                 info!(window = id.0, "window activated by a taskbar");
                 // Windows get no keyboard while the overview is open.
                 self.close_overview();
                 self.focus_window(id);
             }
-            Request::Close => self.close_window(id),
-            Request::SetMinimized => self.minimize_window(id),
-            Request::UnsetMinimized if window.minimized => self.focus_window(id),
-            Request::SetMaximized => self.set_layout(id, Layout::Fullscreen),
-            // The requested output is ignored: there is only one.
-            Request::SetFullscreen { .. } => self.set_window_fullscreen(&window, true),
-            Request::UnsetFullscreen => self.set_window_fullscreen(&window, false),
-            // Windows have no floating state for `unset_maximized` to go
-            // back to, and nothing animates towards `set_rectangle`.
+            Some(FocusRequest::Minimize) => self.minimize_window(id),
+            Some(FocusRequest::Unminimize) if window.minimized => self.focus_window(id),
             _ => {}
         }
     }
@@ -411,6 +551,60 @@ mod tests {
             [Activated, Fullscreen]
         );
         assert_eq!(toplevel_states(None, true, false, false), [Fullscreen]);
+    }
+
+    #[test]
+    fn only_the_last_focus_request_counts() {
+        use zwlr_foreign_toplevel_handle_v1::Request;
+
+        let mut pending = Pending::default();
+        for _ in 0..10_000 {
+            assert!(pending.add(Request::SetMinimized));
+            assert!(pending.add(Request::UnsetMinimized));
+        }
+        assert!(pending.add(Request::SetFullscreen { output: None }));
+        assert!(pending.add(Request::UnsetFullscreen));
+        assert_eq!(
+            pending,
+            Pending {
+                focus: Some(FocusRequest::Unminimize),
+                fullscreen: Some(false),
+                ..Pending::default()
+            }
+        );
+        assert!(pending.add(Request::SetMinimized));
+        assert_eq!(pending.focus, Some(FocusRequest::Minimize));
+    }
+
+    #[test]
+    fn requests_that_change_nothing_are_not_queued() {
+        use zwlr_foreign_toplevel_handle_v1::Request;
+
+        let mut pending = Pending::default();
+        assert!(!pending.add(Request::UnsetMaximized));
+        assert_eq!(pending, Pending::default());
+    }
+
+    #[test]
+    fn a_window_changes_at_most_once_per_interval() {
+        let (a, b) = (WindowId(1), WindowId(2));
+        let start = Instant::now();
+        let mut throttle = Throttle::default();
+        assert_eq!(throttle.due(a, start), None);
+        throttle.changed(a, start);
+        let soon = start + REQUEST_INTERVAL / 2;
+        assert_eq!(throttle.due(a, soon), Some(start + REQUEST_INTERVAL));
+        assert_eq!(throttle.due(b, soon), None);
+        assert_eq!(throttle.due(a, start + REQUEST_INTERVAL), None);
+    }
+
+    #[test]
+    fn the_throttle_forgets_windows_that_may_change_again() {
+        let start = Instant::now();
+        let mut throttle = Throttle::default();
+        throttle.changed(WindowId(1), start);
+        throttle.changed(WindowId(2), start + REQUEST_INTERVAL);
+        assert_eq!(throttle.last.len(), 1);
     }
 
     #[test]
