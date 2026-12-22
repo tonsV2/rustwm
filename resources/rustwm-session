@@ -9,10 +9,10 @@
 # and systemd activation environment at its Wayland socket.
 #
 # Next to another graphical session (GNOME on another VT, or nested inside
-# it), rustwm gets a private bus instead. Single-instance apps (GTK apps,
-# Ghostty) would otherwise hand their windows to copies running there. The
-# keyring and the document portal stay on the shared bus, and
-# rustwm-bus-relay passes calls to them through.
+# it), or headless under a test, rustwm gets a private bus instead.
+# Single-instance apps (GTK apps, Ghostty) would otherwise hand their windows
+# to copies running there. The keyring and the document portal stay on the
+# shared bus, and rustwm-bus-relay passes calls to them through.
 set -euo pipefail
 
 if (($# == 0)); then
@@ -42,7 +42,7 @@ other_graphical_session() {
 shared_socket="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/bus"
 shared_bus="unix:path=$shared_socket"
 nested=false
-if [[ -n "${WAYLAND_DISPLAY:-}" || -n "${DISPLAY:-}" ]]; then
+if [[ -n "${WAYLAND_DISPLAY:-}" || -n "${DISPLAY:-}" || "${RUSTWM_BACKEND:-}" == headless ]]; then
     nested=true
 fi
 

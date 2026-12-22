@@ -75,6 +75,7 @@ use crate::{
     focus::{FocusHistory, WindowId},
     group::Groups,
     handlers::{IdleNotifyState, OutputPowerState, ScreenLock},
+    headless::HeadlessData,
     keyboard::Bindings,
     keymap,
     layout::{Layout, Rect},
@@ -97,6 +98,8 @@ pub enum Backend {
     Winit(WinitData),
     /// Directly on the hardware, as a session of its own.
     Udev(UdevData),
+    /// Offscreen, with input from the control socket, for scripted tests.
+    Headless(HeadlessData),
 }
 
 impl Backend {
@@ -104,6 +107,47 @@ impl Backend {
         match self {
             Backend::Winit(winit) => winit.backend.renderer(),
             Backend::Udev(udev) => &mut udev.renderer,
+            Backend::Headless(headless) => &mut headless.renderer,
+        }
+    }
+
+    pub fn kind(&self) -> BackendKind {
+        match self {
+            Backend::Winit(_) => BackendKind::Nested,
+            Backend::Udev(_) => BackendKind::Hardware,
+            Backend::Headless(_) => BackendKind::Headless,
+        }
+    }
+}
+
+/// Which backend runs, without its data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackendKind {
+    Nested,
+    Hardware,
+    Headless,
+}
+
+impl BackendKind {
+    /// From `RUSTWM_BACKEND`; `None` for anything else.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "nested" => Some(BackendKind::Nested),
+            "hardware" => Some(BackendKind::Hardware),
+            "headless" => Some(BackendKind::Headless),
+            _ => None,
+        }
+    }
+
+    /// Whether rustwm runs inside someone else's session rather than as the
+    /// user's session: nested in a desktop, or headless under a test. A
+    /// hosted rustwm never asks logind to suspend or power off, never starts
+    /// `graphical-session.target` and never changes the shared D-Bus or
+    /// systemd activation environment.
+    pub fn hosted(self) -> bool {
+        match self {
+            BackendKind::Nested | BackendKind::Headless => true,
+            BackendKind::Hardware => false,
         }
     }
 }
@@ -297,8 +341,8 @@ impl State {
         let socket_name = init_wayland_listener(display, event_loop)?;
         let osd = Osd::new(&event_loop.handle())?;
         let overview = Overview::new(&event_loop.handle())?;
-        let nested = matches!(backend, Backend::Winit(_));
-        let logind = Logind::new(&event_loop.handle(), nested)?;
+        let hosted = backend.kind().hosted();
+        let logind = Logind::new(&event_loop.handle(), hosted)?;
 
         Ok(Self {
             start_time: Instant::now(),
@@ -364,7 +408,7 @@ impl State {
             fade: Fade::default(),
             bell: Bell::default(),
             night_light: NightLight::default(),
-            end_session: EndSession::new(nested),
+            end_session: EndSession::new(hosted),
             logind,
         })
     }
@@ -754,7 +798,7 @@ impl State {
     /// the screen, or while the monitor is off or missing.
     pub fn is_showing(&self) -> bool {
         match &self.backend {
-            Backend::Winit(_) => true,
+            Backend::Winit(_) | Backend::Headless(_) => true,
             Backend::Udev(udev) => udev
                 .output()
                 .is_some_and(|output| udev.is_active() && !self.is_powered_off(output)),
@@ -854,5 +898,31 @@ impl ClientData for ClientState {
         if let DisconnectReason::ProtocolError(err) = reason {
             warn!(?client_id, ?err, "client disconnected with protocol error");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backend_names() {
+        assert_eq!(BackendKind::from_name("nested"), Some(BackendKind::Nested));
+        assert_eq!(
+            BackendKind::from_name("hardware"),
+            Some(BackendKind::Hardware)
+        );
+        assert_eq!(
+            BackendKind::from_name("headless"),
+            Some(BackendKind::Headless)
+        );
+        assert_eq!(BackendKind::from_name("winit"), None);
+    }
+
+    #[test]
+    fn only_the_hardware_backend_is_the_users_session() {
+        assert!(BackendKind::Nested.hosted());
+        assert!(BackendKind::Headless.hosted());
+        assert!(!BackendKind::Hardware.hosted());
     }
 }

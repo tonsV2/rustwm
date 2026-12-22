@@ -1,5 +1,6 @@
 //! A small control socket, so the panel can show and toggle the night light
-//! with `rustwmctl night-light status` and `rustwmctl night-light toggle`.
+//! with `rustwmctl night-light status` and `rustwmctl night-light toggle`,
+//! and tests can drive a headless rustwm with `rustwmctl test ...`.
 //!
 //! Where the socket is and what goes over it is in [`rustwm::ipc`], shared
 //! with `rustwmctl`. The compositor reads and writes without blocking, so a
@@ -20,17 +21,24 @@ use std::{
 };
 
 use anyhow::{Context, anyhow};
-use rustwm::ipc::{self, ERROR_PREFIX, USAGE};
-use smithay::reexports::calloop::{
-    Interest, Mode, PostAction, RegistrationToken,
-    generic::Generic,
-    timer::{TimeoutAction, Timer},
+use rustwm::ipc::{self, ERROR_PREFIX, Press, Request, TestRequest, USAGE};
+use serde::Serialize;
+use smithay::{
+    backend::input::{ButtonState, KeyState},
+    input::keyboard::Keycode,
+    reexports::calloop::{
+        Interest, Mode, PostAction, RegistrationToken,
+        generic::Generic,
+        timer::{TimeoutAction, Timer},
+    },
 };
 use tracing::{debug, info, warn};
 
 use crate::{
     night_light::{Status, until_text},
-    state::State,
+    overview::OverviewState,
+    state::{BackendKind, State},
+    window::WindowState,
 };
 
 /// Longer requests are not ours; the connection is closed.
@@ -39,6 +47,8 @@ const MAX_REQUEST: usize = 256;
 const MAX_CONNECTIONS: usize = 16;
 /// A connection that has not sent its request by then is closed.
 const CONNECTION_DEADLINE: Duration = Duration::from_secs(2);
+/// How long writing a reply may block the compositor.
+const REPLY_DEADLINE: Duration = Duration::from_millis(500);
 /// How long the socket stops accepting after an accept error, such as
 /// running out of file descriptors. The listener is level-triggered, so
 /// without a pause it would spin on the same error.
@@ -131,16 +141,149 @@ impl State {
     }
 
     /// The reply to one request line.
-    fn control_reply(&mut self, request: &str) -> String {
+    fn control_reply(&mut self, line: &str) -> String {
+        let request = match Request::parse(line) {
+            Ok(request) => request,
+            Err(err) => return format!("{ERROR_PREFIX}{err}; {USAGE}"),
+        };
+        if let Some(refusal) = refusal(request, self.backend.kind()) {
+            return refusal;
+        }
         match request {
-            ipc::NIGHT_LIGHT_TOGGLE => {
+            Request::NightLightToggle => {
                 self.toggle_night_light();
                 waybar_json(self.night_light_status())
             }
-            ipc::NIGHT_LIGHT_STATUS => waybar_json(self.night_light_status()),
-            _ => format!("{ERROR_PREFIX}unknown command {request:?}; {USAGE}"),
+            Request::NightLightStatus => waybar_json(self.night_light_status()),
+            Request::Test(request) => self.test_reply(request),
         }
     }
+
+    fn test_reply(&mut self, request: TestRequest) -> String {
+        match request {
+            TestRequest::Key { code, action } => {
+                // xkb numbers keys 8 above evdev.
+                let keycode = Keycode::new(code + 8);
+                for &state in key_states(action) {
+                    self.inject_key(keycode, state);
+                }
+            }
+            TestRequest::Pointer { x, y } => self.inject_pointer_motion((x, y).into()),
+            TestRequest::Button { button, action } => {
+                for &state in button_states(action) {
+                    self.inject_pointer_button(button, state);
+                }
+            }
+            TestRequest::Scroll { dy } => self.inject_scroll(dy),
+            TestRequest::State => {
+                return serde_json::to_string(&self.test_state())
+                    .unwrap_or_else(|err| format!("{ERROR_PREFIX}{err}"));
+            }
+        }
+        "ok".to_string()
+    }
+
+    fn test_state(&self) -> TestState {
+        let outputs = self
+            .space
+            .outputs()
+            .filter_map(|output| {
+                let geo = self.space.output_geometry(output)?;
+                Some(OutputState {
+                    name: output.name(),
+                    x: geo.loc.x,
+                    y: geo.loc.y,
+                    width: geo.size.w,
+                    height: geo.size.h,
+                    scale: output.current_scale().fractional_scale(),
+                })
+            })
+            .collect();
+        let pointer = self
+            .seat
+            .get_pointer()
+            .map(|p| p.current_location())
+            .unwrap_or_default();
+        TestState {
+            outputs,
+            windows: self.windows.iter().map(|w| self.window_state(w)).collect(),
+            focus: self.focus.current().map(|id| id.0),
+            keyboard_focus: self.keyboard_focus_kind(),
+            overview: self.overview.state(),
+            switching: self.focus.is_switching(),
+            locked: self.is_locked(),
+            pointer: [pointer.x, pointer.y],
+        }
+    }
+
+    /// What has the keyboard: a window, a layer surface such as the panel,
+    /// the lock screen or a popup menu.
+    fn keyboard_focus_kind(&self) -> Option<&'static str> {
+        let surface = self.seat.get_keyboard()?.current_focus()?;
+        if self.is_locked() {
+            Some("lock")
+        } else if self.layer_focus.as_ref() == Some(&surface) {
+            Some("layer")
+        } else if self
+            .windows
+            .iter()
+            .any(|w| w.wl_surface() == Some(&surface))
+        {
+            Some("window")
+        } else if self.popups.find_popup(&surface).is_some() {
+            Some("popup")
+        } else {
+            None
+        }
+    }
+}
+
+/// The error for `request` on `backend`, if it may not be served there:
+/// scripted input only goes to a headless rustwm, never to the session the
+/// user is sitting at.
+fn refusal(request: Request, backend: BackendKind) -> Option<String> {
+    let test = matches!(request, Request::Test(_));
+    (test && backend != BackendKind::Headless)
+        .then(|| format!("{ERROR_PREFIX}only available on the headless backend"))
+}
+
+fn key_states(action: Press) -> &'static [KeyState] {
+    match action {
+        Press::Press => &[KeyState::Pressed],
+        Press::Release => &[KeyState::Released],
+        Press::Tap => &[KeyState::Pressed, KeyState::Released],
+    }
+}
+
+fn button_states(action: Press) -> &'static [ButtonState] {
+    match action {
+        Press::Press => &[ButtonState::Pressed],
+        Press::Release => &[ButtonState::Released],
+        Press::Tap => &[ButtonState::Pressed, ButtonState::Released],
+    }
+}
+
+/// `rustwmctl test state`.
+#[derive(Serialize)]
+struct TestState {
+    outputs: Vec<OutputState>,
+    windows: Vec<WindowState>,
+    focus: Option<u64>,
+    keyboard_focus: Option<&'static str>,
+    overview: OverviewState,
+    switching: bool,
+    locked: bool,
+    pointer: [f64; 2],
+}
+
+#[derive(Serialize)]
+struct OutputState {
+    name: String,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    scale: f64,
 }
 
 /// Takes every waiting connection and watches each for its request.
@@ -259,13 +402,22 @@ impl Connection {
             Ok(line) => state.control_reply(line.trim()),
             Err(_) => format!("{ERROR_PREFIX}{USAGE}"),
         };
-        // A reply this short fits in the socket's buffer, so it is written
-        // whole without waiting.
-        if let Err(err) = stream.write_all(format!("{reply}\n").as_bytes()) {
+        if let Err(err) = write_reply(stream, &reply) {
             debug!(%err, "failed to answer a control request");
         }
         PostAction::Remove
     }
+}
+
+/// Writes `reply` and its newline whole. The night light's replies fit in
+/// the socket's buffer, so they go out at once. `test state` can be larger
+/// than the buffer, so the stream blocks for the rest, at most
+/// [`REPLY_DEADLINE`]: only a headless test compositor sends such replies,
+/// and a test client reads them straight away.
+fn write_reply(mut stream: &UnixStream, reply: &str) -> std::io::Result<()> {
+    stream.set_nonblocking(false)?;
+    stream.set_write_timeout(Some(REPLY_DEADLINE))?;
+    stream.write_all(format!("{reply}\n").as_bytes())
 }
 
 /// What Waybar's custom module shows, as its JSON. Empty text hides the
@@ -289,6 +441,24 @@ mod tests {
     use chrono::{DateTime, Local};
 
     use super::*;
+
+    #[test]
+    fn test_requests_only_on_the_headless_backend() {
+        let test = Request::Test(TestRequest::State);
+        let refused = Some(format!(
+            "{ERROR_PREFIX}only available on the headless backend"
+        ));
+        assert_eq!(refusal(test, BackendKind::Hardware), refused);
+        assert_eq!(refusal(test, BackendKind::Nested), refused);
+        assert_eq!(refusal(test, BackendKind::Headless), None);
+        for backend in [
+            BackendKind::Hardware,
+            BackendKind::Nested,
+            BackendKind::Headless,
+        ] {
+            assert_eq!(refusal(Request::NightLightStatus, backend), None);
+        }
+    }
 
     #[test]
     fn status_as_waybar_json() {

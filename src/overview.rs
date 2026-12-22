@@ -116,6 +116,13 @@ const CLOSE_BACKGROUND: [f32; 4] = [0.22, 0.22, 0.24, 0.95];
 const BTN_LEFT: u32 = 0x110;
 const BTN_MIDDLE: u32 = 0x112;
 
+/// The overview in `rustwmctl test state`.
+#[derive(serde::Serialize)]
+pub struct OverviewState {
+    open: bool,
+    query: String,
+}
+
 pub struct Overview {
     pub open: bool,
     query: String,
@@ -323,6 +330,13 @@ impl Overview {
             cache: None,
             hot_corner: HotCorner::default(),
         })
+    }
+
+    pub fn state(&self) -> OverviewState {
+        OverviewState {
+            open: self.open,
+            query: self.query.clone(),
+        }
     }
 
     pub fn has_text(&self) -> bool {

@@ -26,11 +26,12 @@
 | `src/reload.rs` | Applies the config file again when it is saved |
 | `src/panel.rs` | Starts the panel, slides it in and out in auto-hide mode and lays windows out beside it while it shows |
 | `src/layer_popup.rs` | Tooltips and menus of the panel and other layer surfaces in front of the overview: drawing them, and a menu's hold on the input |
-| `src/winit.rs` | Nested backend and rendering |
+| `src/winit.rs` | Nested backend, and drawing a frame of an output, shared with the headless backend |
+| `src/headless.rs` | Headless backend for tests: offscreen rendering on the render node, outputs from `RUSTWM_HEADLESS_OUTPUTS` |
 | `src/udev.rs` | Hardware backend: session, GPU, monitor, libinput, rendering |
 | `src/cursor.rs` | Cursor images from the theme for the hardware backend |
 | `src/night_light/` | The night light: colour temperature to gamma ramps, the sun's position and the schedule (no Smithay, unit tested), and the timer that applies it |
-| `src/control.rs` | The control socket the panel uses to show and toggle the night light |
-| `src/ipc.rs`, `src/lib.rs` | What the control socket and `rustwmctl` share: the socket's path and the requests |
-| `src/bin/rustwmctl.rs` | `rustwmctl night-light toggle\|status`, the control socket's client |
+| `src/control.rs` | The control socket the panel uses to show and toggle the night light, and the headless backend's scripted input and `test state` |
+| `src/ipc.rs`, `src/lib.rs` | What the control socket and `rustwmctl` share: the socket's path, the requests and their parsing, and the test key names (unit tested) |
+| `src/bin/rustwmctl.rs` | `rustwmctl night-light toggle\|status` and `rustwmctl test ...`, the control socket's client |
 | `src/gamma.rs` | Writes the night light into the display controller's gamma table (hardware backend only) |

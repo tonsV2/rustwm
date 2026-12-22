@@ -12,6 +12,7 @@ mod focus;
 mod gamma;
 mod group;
 mod handlers;
+mod headless;
 mod input;
 mod keyboard;
 mod keymap;
@@ -47,7 +48,7 @@ use smithay::reexports::{
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 
-use crate::state::{Backend, State};
+use crate::state::{Backend, BackendKind, State};
 
 fn main() -> anyhow::Result<()> {
     // Logs go to stderr so they can be captured apart from anything a
@@ -69,36 +70,54 @@ fn main() -> anyhow::Result<()> {
     let display: Display<State> = Display::new().context("failed to create Wayland display")?;
 
     let config = config::Config::load();
-    let nested = nested();
+    let kind = backend_kind()?;
+    let hosted = kind.hosted();
     // On the hardware, the DRM device's event source; see the end of main.
     let mut drm_events = None;
-    let mut state = if nested {
-        info!("running nested inside the current session");
-        let (winit, winit_loop, dmabuf_state) = winit::init_backend(&display.handle())?;
-        let mut state = State::new(
-            &mut event_loop,
-            display,
-            Backend::Winit(winit),
-            dmabuf_state,
-            config,
-        )?;
-        winit::run(&mut event_loop, &mut state, winit_loop)?;
-        state
-    } else {
-        info!("running on the hardware (DRM/KMS)");
-        let (udev, dmabuf_state, events) = udev::init_backend(&mut event_loop, &display.handle())?;
-        drm_events = Some(events);
-        let shm_formats = udev.shm_formats();
-        let mut state = State::new(
-            &mut event_loop,
-            display,
-            Backend::Udev(udev),
-            dmabuf_state,
-            config,
-        )?;
-        state.shm_state.update_formats(shm_formats);
-        udev::scan_connectors(&mut state);
-        state
+    let mut state = match kind {
+        BackendKind::Nested => {
+            info!("running nested inside the current session");
+            let (winit, winit_loop, dmabuf_state) = winit::init_backend(&display.handle())?;
+            let mut state = State::new(
+                &mut event_loop,
+                display,
+                Backend::Winit(winit),
+                dmabuf_state,
+                config,
+            )?;
+            winit::run(&mut event_loop, &mut state, winit_loop)?;
+            state
+        }
+        BackendKind::Headless => {
+            info!("running headless");
+            let (headless, dmabuf_state) = headless::init_backend(&display.handle())?;
+            let mut state = State::new(
+                &mut event_loop,
+                display,
+                Backend::Headless(headless),
+                dmabuf_state,
+                config,
+            )?;
+            headless::run(&mut event_loop, &mut state)?;
+            state
+        }
+        BackendKind::Hardware => {
+            info!("running on the hardware (DRM/KMS)");
+            let (udev, dmabuf_state, events) =
+                udev::init_backend(&mut event_loop, &display.handle())?;
+            drm_events = Some(events);
+            let shm_formats = udev.shm_formats();
+            let mut state = State::new(
+                &mut event_loop,
+                display,
+                Backend::Udev(udev),
+                dmabuf_state,
+                config,
+            )?;
+            state.shm_state.update_formats(shm_formats);
+            udev::scan_connectors(&mut state);
+            state
+        }
     };
 
     info!(
@@ -113,10 +132,10 @@ fn main() -> anyhow::Result<()> {
     let x_display = state.xwayland.as_ref().map(|s| s.display.clone());
     // Dropped explicitly at the end of main, or while unwinding a panic, to
     // stop the graphical session and take rustwm's variables out of systemd.
-    let session_export = session::export_to_dbus(&state.socket_name, x_display.as_deref(), nested);
+    let session_export = session::export_to_dbus(&state.socket_name, x_display.as_deref(), hosted);
     // Kept until the end of main, so it stops when rustwm exits. On another
     // desktop's bus that desktop runs its own.
-    let _rfkill = session::bus_is_ours(nested)
+    let _rfkill = session::bus_is_ours(hosted)
         .then(rfkill::Daemon::start)
         .flatten();
     // Kept until the end of main; dropping it removes the socket file.
@@ -196,11 +215,24 @@ fn stop_on_signals(event_loop: &EventLoop<'static, State>) -> anyhow::Result<()>
     Ok(())
 }
 
-/// Inside an existing desktop session the compositor runs as a window;
-/// from a text console it takes over the hardware.
+/// `RUSTWM_BACKEND` (`nested`, `headless` or `hardware`) when set.
+/// Otherwise, inside an existing desktop session the compositor runs as a
+/// window; from a text console it takes over the hardware.
 ///
 /// This reads the environment rustwm was started with. xwayland-satellite's
 /// `DISPLAY` is only given to children, never set in our own environment.
-fn nested() -> bool {
-    std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some()
+fn backend_kind() -> anyhow::Result<BackendKind> {
+    if let Some(name) = std::env::var_os("RUSTWM_BACKEND") {
+        let name = name.to_string_lossy();
+        return BackendKind::from_name(&name).with_context(|| {
+            format!("RUSTWM_BACKEND is {name:?}; use nested, headless or hardware")
+        });
+    }
+    let nested =
+        std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some();
+    Ok(if nested {
+        BackendKind::Nested
+    } else {
+        BackendKind::Hardware
+    })
 }

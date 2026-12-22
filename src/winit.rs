@@ -12,13 +12,16 @@ use smithay::{
                 Kind,
                 surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
             },
-            gles::GlesRenderer,
+            gles::{GlesRenderer, GlesTarget},
         },
         winit::{self, WinitEvent, WinitEventLoop, WinitGraphicsBackend},
     },
-    desktop::{layer_map_for_output, space::render_output},
+    desktop::{Space, Window, layer_map_for_output, space::render_output},
     output::{Mode, Output, PhysicalProperties, Subpixel},
-    reexports::{calloop::EventLoop, wayland_server::DisplayHandle},
+    reexports::{
+        calloop::EventLoop,
+        wayland_server::{DisplayHandle, protocol::wl_surface::WlSurface},
+    },
     utils::{Rectangle, Transform},
     wayland::dmabuf::{DmabufFeedbackBuilder, DmabufState},
 };
@@ -69,7 +72,7 @@ pub fn init_backend(
     );
     output.set_preferred(mode);
 
-    let dmabuf_state = create_dmabuf_global(dh, &mut backend);
+    let dmabuf_state = create_dmabuf_global(dh, backend.renderer());
     let damage_tracker = OutputDamageTracker::from_output(&output);
 
     Ok((
@@ -85,14 +88,11 @@ pub fn init_backend(
 
 /// Lets GPU clients share buffers with the compositor. Mesa's EGL needs
 /// dmabuf v4 feedback, which requires knowing the render node.
-fn create_dmabuf_global(
-    dh: &DisplayHandle,
-    backend: &mut WinitGraphicsBackend<GlesRenderer>,
-) -> DmabufState {
+pub fn create_dmabuf_global(dh: &DisplayHandle, renderer: &GlesRenderer) -> DmabufState {
     let mut dmabuf_state = DmabufState::new();
-    let formats = backend.renderer().dmabuf_formats();
+    let formats = renderer.dmabuf_formats();
 
-    let render_node = EGLDevice::device_for_display(backend.renderer().egl_context().display())
+    let render_node = EGLDevice::device_for_display(renderer.egl_context().display())
         .ok()
         .and_then(|device| device.try_get_render_node().ok().flatten());
     let feedback = render_node.and_then(|node| {
@@ -158,62 +158,22 @@ fn render(state: &mut State) {
         return;
     };
     let output = winit.output.clone();
-    // While locked (or with the output off) only the lock screen is drawn,
-    // over a solid colour: no windows, layer surfaces or overlays. A lock
-    // being put up hides them once its fade to black is over.
-    let hidden = state.lock_hides_windows() || state.is_powered_off(&output);
-    let lock_surface = state
-        .lock_surface(&output)
-        .filter(|_| !state.is_powered_off(&output))
-        .map(|s| s.wl_surface().clone());
-    // The fade to black goes in front of everything else.
-    let mut overlay: Vec<SwitcherElement> = state
-        .fade
-        .element(&output)
-        .map(SwitcherElement::Solid)
-        .into_iter()
-        .collect();
-    if !hidden {
-        overlay.extend(state.overlay_elements(&output));
-    }
+    let content = FrameContent::gather(state, &output);
+    let hidden = content.hidden();
     let Backend::Winit(winit) = &mut state.backend else {
         return;
     };
     let size = winit.backend.window_size();
 
     let rendered = match winit.backend.bind() {
-        Ok((renderer, mut framebuffer)) if hidden => {
-            let scale = output.current_scale().fractional_scale();
-            let mut elements = overlay;
-            if let Some(surface) = lock_surface {
-                let surface: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
-                    render_elements_from_surface_tree(
-                        renderer,
-                        &surface,
-                        (0, 0),
-                        scale,
-                        1.0,
-                        Kind::Unspecified,
-                    );
-                elements.extend(surface.into_iter().map(SwitcherElement::Surface));
-            }
-            winit
-                .damage_tracker
-                .render_output(renderer, &mut framebuffer, 0, &elements, LOCKED_BACKGROUND)
-                .is_ok()
-        }
-        Ok((renderer, mut framebuffer)) => render_output::<_, SwitcherElement, _, _>(
-            &output,
+        Ok((renderer, mut framebuffer)) => draw_frame(
             renderer,
             &mut framebuffer,
-            1.0,
-            0,
-            [&state.space],
-            &overlay,
             &mut winit.damage_tracker,
-            BACKGROUND,
-        )
-        .is_ok(),
+            &state.space,
+            &output,
+            content,
+        ),
         Err(err) => {
             warn!(%err, "failed to bind nested window");
             false
@@ -231,10 +191,98 @@ fn render(state: &mut State) {
     // Winit only redraws on request, so keep the loop going at vsync.
     winit.backend.window().request_redraw();
 
-    if presented && hidden {
-        state.lock_frame_shown();
+    finish_frame(state, &output, presented && hidden);
+}
+
+/// What a frame on one output shows, gathered from the state before the
+/// backend's renderer is borrowed.
+pub struct FrameContent {
+    /// While locked (or with the output off) only the lock screen is drawn,
+    /// over a solid colour: no windows, layer surfaces or overlays. A lock
+    /// being put up hides them once its fade to black is over.
+    hidden: bool,
+    lock_surface: Option<WlSurface>,
+    overlay: Vec<SwitcherElement>,
+}
+
+impl FrameContent {
+    pub fn gather(state: &mut State, output: &Output) -> Self {
+        let hidden = state.lock_hides_windows() || state.is_powered_off(output);
+        let lock_surface = state
+            .lock_surface(output)
+            .filter(|_| !state.is_powered_off(output))
+            .map(|s| s.wl_surface().clone());
+        // The fade to black goes in front of everything else.
+        let mut overlay: Vec<SwitcherElement> = state
+            .fade
+            .element(output)
+            .map(SwitcherElement::Solid)
+            .into_iter()
+            .collect();
+        if !hidden {
+            overlay.extend(state.overlay_elements(output));
+        }
+        Self {
+            hidden,
+            lock_surface,
+            overlay,
+        }
     }
 
-    crate::capture::render_queued(state, &output);
-    state.send_frame_callbacks(&output);
+    pub fn hidden(&self) -> bool {
+        self.hidden
+    }
+}
+
+/// Draws `content` and the space into `framebuffer`. Returns whether it
+/// rendered.
+pub fn draw_frame(
+    renderer: &mut GlesRenderer,
+    framebuffer: &mut GlesTarget<'_>,
+    damage_tracker: &mut OutputDamageTracker,
+    space: &Space<Window>,
+    output: &Output,
+    content: FrameContent,
+) -> bool {
+    if content.hidden {
+        let scale = output.current_scale().fractional_scale();
+        let mut elements = content.overlay;
+        if let Some(surface) = &content.lock_surface {
+            let surface: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+                render_elements_from_surface_tree(
+                    renderer,
+                    surface,
+                    (0, 0),
+                    scale,
+                    1.0,
+                    Kind::Unspecified,
+                );
+            elements.extend(surface.into_iter().map(SwitcherElement::Surface));
+        }
+        return damage_tracker
+            .render_output(renderer, framebuffer, 0, &elements, LOCKED_BACKGROUND)
+            .is_ok();
+    }
+    render_output::<_, SwitcherElement, _, _>(
+        output,
+        renderer,
+        framebuffer,
+        1.0,
+        0,
+        [space],
+        &content.overlay,
+        damage_tracker,
+        BACKGROUND,
+    )
+    .is_ok()
+}
+
+/// What follows every frame: a lock shown on a hidden frame is complete,
+/// queued screen captures are drawn, and clients hear the frame is done.
+pub fn finish_frame(state: &mut State, output: &Output, lock_shown: bool) {
+    if lock_shown {
+        state.lock_frame_shown();
+    }
+    crate::capture::render_queued(state, output);
+    state.send_frame_callbacks(output);
 }
