@@ -18,6 +18,7 @@ mod keyboard;
 mod keymap;
 mod layout;
 mod logind;
+mod minimize;
 mod night_light;
 mod osd;
 mod overview;

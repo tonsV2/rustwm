@@ -27,6 +27,7 @@ Log out and pick "rustwm" from the gear menu on the login screen. Run `make && s
 | `Super+1` … `Super+9` | Focus a window by the order it was opened |
 | `Super+Return` / `Super+f` / `Super+b` | Terminal / file manager / browser |
 | `Super+q` or `Alt+F4` | Close the window |
+| `Super+h` | Minimize the window; the overview and Alt+Tab bring it back |
 | `Super+l` | Lock the screen |
 | `Super+n` | Night light off (at night) or on (by day) until morning |
 | `Print` / `Super+Shift+s` | Screenshot of the screen / of an area, to `~/Pictures/Screenshots` |

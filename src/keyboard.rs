@@ -136,6 +136,8 @@ pub enum Action {
     Spawn(App),
     /// Ask the focused window to close (Super+q).
     Close,
+    /// Minimize the focused window (Super+h).
+    Minimize,
     /// Focus the nth window in the order they were opened, from 1 (Super+1
     /// to Super+9).
     FocusNth(usize),
@@ -340,7 +342,7 @@ impl Bindings {
     }
 
     /// What Super plus `key`, with or without Shift, does: snap, close,
-    /// group, focus by number or start an app. These work the same on the
+    /// minimize, group, focus by number or start an app. These work the same on the
     /// desktop and in the overview.
     fn super_shortcut(&mut self, key: Key, mods: Mods) -> Option<Action> {
         if !mods.logo || mods.alt || mods.ctrl {
@@ -396,6 +398,7 @@ fn super_action(key: Key) -> Option<Action> {
     }
     match key {
         Key::Char('q') => Some(Action::Close),
+        Key::Char('h') => Some(Action::Minimize),
         Key::Char('g') => Some(Action::Group),
         Key::Char('n') => Some(Action::ToggleNightLight),
         Key::Digit(n) => Some(Action::FocusNth(n as usize)),
@@ -499,6 +502,7 @@ mod tests {
     const S: u32 = 39;
     const THREE: u32 = 12;
     const G: u32 = 42;
+    const H: u32 = 43;
     const N: u32 = 57;
     const RETURN: u32 = 36;
     const BACKSPACE: u32 = 22;
@@ -565,6 +569,7 @@ mod tests {
             (RETURN, Key::Return, logo(), Action::Spawn(App::Terminal)),
             (L, Key::Char('l'), logo(), Action::Spawn(App::Lock)),
             (Q, Key::Char('q'), logo(), Action::Close),
+            (H, Key::Char('h'), logo(), Action::Minimize),
             (G, Key::Char('g'), logo(), Action::Group),
             (G, Key::Char('g'), shift_logo, Action::Ungroup),
             (N, Key::Char('n'), logo(), Action::ToggleNightLight),
@@ -1032,6 +1037,7 @@ mod tests {
             (F, Key::Char('f'), Action::Spawn(App::FileManager)),
             (B, Key::Char('b'), Action::Spawn(App::Browser)),
             (Q, Key::Char('q'), Action::Close),
+            (H, Key::Char('h'), Action::Minimize),
             (THREE, Key::Digit(3), Action::FocusNth(3)),
             (G, Key::Char('g'), Action::Group),
             (N, Key::Char('n'), Action::ToggleNightLight),
@@ -1162,6 +1168,7 @@ mod tests {
             (A, Key::Other, none()),
             (L, Key::Char('l'), logo()),
             (Q, Key::Char('q'), logo()),
+            (H, Key::Char('h'), logo()),
             (G, Key::Char('g'), logo()),
             (N, Key::Char('n'), logo()),
             (TAB, Key::Tab, logo()),
@@ -1282,6 +1289,7 @@ mod tests {
             (A, Key::Char('a'), none(), None),
             (RETURN, Key::Return, logo(), None),
             (Q, Key::Char('q'), logo(), None),
+            (H, Key::Char('h'), logo(), None),
             (F4, Key::F4, alt(), None),
         ];
         for (keycode, key, mods, action) in cases {

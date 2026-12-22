@@ -5,6 +5,7 @@
 | `src/layout.rs` | Layout geometry and snap rules (no Smithay, unit tested) |
 | `src/focus.rs` | Most-recently-used focus history and Alt+Tab (no Smithay, unit tested) |
 | `src/group.rs` | Window groups: which windows belong together (no Smithay, unit tested), grouping, raising and cycling |
+| `src/minimize.rs` | Minimizing windows with their dialogs, and restoring them when they are focused or picked |
 | `src/keyboard.rs` | Keybinding state machine, including the Super tap (no Smithay, unit tested) |
 | `src/keymap.rs` | Picks the keyboard layout: config, `XKB_DEFAULT_*`, then the system keyboard |
 | `src/state.rs` | Compositor state and focus/layout plumbing |

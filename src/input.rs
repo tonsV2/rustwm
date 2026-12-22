@@ -208,8 +208,7 @@ impl State {
                 };
                 state.bindings.switching = state.focus.is_switching();
                 state.bindings.grouped = state
-                    .focus
-                    .current()
+                    .focused_window()
                     .is_some_and(|id| state.grouped_window_of(id).is_some());
                 state.bindings.locked = state.is_locked();
                 state.bindings.overview = state.overview.open;
@@ -299,9 +298,7 @@ impl State {
             Action::SwitchRow { down } => self.switch_row(down),
             Action::FinishSwitch => {
                 if self.focus.is_switching() {
-                    self.focus.finish_switch();
-                    self.switcher.hide();
-                    self.sync_focus();
+                    self.finish_switch();
                     self.update_pointer_constraint();
                 }
             }
@@ -323,6 +320,11 @@ impl State {
             Action::Close => {
                 if let Some(id) = self.shortcut_window() {
                     self.close_window(id);
+                }
+            }
+            Action::Minimize => {
+                if let Some(id) = self.shortcut_window() {
+                    self.minimize_window(id);
                 }
             }
             Action::FocusNth(n) => {
@@ -373,17 +375,18 @@ impl State {
         if self.overview.open {
             self.overview.highlighted_window()
         } else {
-            self.focus.current()
+            self.focused_window()
         }
     }
 
     /// Focuses window `id`, picked in the overview, the way a desktop
-    /// shortcut acts on the focused window: raised, so a snap shows and Super+g
+    /// shortcut acts on the focused window: on the screen again if it was
+    /// minimized, and raised, so a snap shows and Super+g
     /// groups it with what is on screen. Its keyboard focus waits for the
     /// overview to close, and the overview's highlight follows it to the
     /// front of the grid.
     fn bring_forward_in_overview(&mut self, id: WindowId) {
-        if self.overview.open && self.focus.current() != Some(id) {
+        if self.overview.open && self.focused_window() != Some(id) {
             self.focus_window(id);
         }
     }

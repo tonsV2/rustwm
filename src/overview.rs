@@ -757,7 +757,8 @@ impl State {
         // Any full screen window, not just the focused one, since its dialog
         // can have the focus while it still covers the corner. The open
         // overview covers it in turn, so the corner can close that.
-        let fullscreen = !self.overview.open && self.windows.iter().any(|w| w.fullscreen);
+        let fullscreen =
+            !self.overview.open && self.windows.iter().any(|w| w.fullscreen && w.on_screen());
         // The dialog holds the corner back too. The visit was still used up
         // above, so the corner does not fire the moment the dialog closes.
         if !self.config.overview.hot_corner
@@ -844,7 +845,7 @@ impl State {
                     return;
                 };
                 info!(window = id.0, "window picked in the overview");
-                self.focus_window(id);
+                self.pick_entry(&entry.windows);
             }
             Item::App { index, name, .. } => {
                 let Some(app) = self.overview.apps.get(index) else {
@@ -1019,6 +1020,16 @@ impl State {
             .to_f64()
             .to_physical(scale)
             .to_i32_round::<i32>();
+        let tiles: Vec<_> = scene
+            .items
+            .iter()
+            .filter_map(|placed| match &placed.item {
+                Item::Window { entry, thumb } => {
+                    Some((self.thumbnail_places(&entry.windows), *thumb))
+                }
+                _ => None,
+            })
+            .collect();
         let images = self.overview.images(&scene, scale);
         let renderer = self.backend.renderer();
         let image_element = |renderer: &mut GlesRenderer, buffer: &MemoryRenderBuffer| {
@@ -1064,16 +1075,13 @@ impl State {
             }
         }
         elements.push(SwitcherElement::Image(above));
-        for placed in &scene.items {
-            let Item::Window { entry, thumb } = &placed.item else {
-                continue;
-            };
+        for (places, thumb) in &tiles {
             // The thumbnail boxes are relative to the output already.
             elements.extend(entry_thumbnails(
                 renderer,
                 &self.space,
                 &self.windows,
-                &entry.windows,
+                places,
                 *thumb,
                 Point::default(),
                 output,

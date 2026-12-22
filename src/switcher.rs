@@ -340,7 +340,14 @@ impl State {
                 .get(&id)
                 .map(|&(group, root)| (group, group.is_none().then_some(root)))
         };
-        if self.focus.step(forward, entry).is_none() {
+        // Every window minimized: the user is on none of the entries.
+        let all_minimized = self.focus.current().is_some() && self.focused_window().is_none();
+        let highlighted = if all_minimized {
+            self.focus.step_from_nothing(forward, entry)
+        } else {
+            self.focus.step(forward, entry)
+        };
+        if highlighted.is_none() {
             return;
         }
         // The keyboard moved the selection; highlight it again rather than
@@ -368,6 +375,17 @@ impl State {
         }
     }
 
+    /// Ends the Alt+Tab switch in progress on the selected entry, which gets
+    /// the focus.
+    pub fn finish_switch(&mut self) {
+        let picked = self.focus.finish_switch();
+        self.switcher.hide();
+        match picked {
+            Some(windows) => self.pick_entry(&windows),
+            None => self.sync_focus(),
+        }
+    }
+
     /// A click while the switcher shows picks the window under the pointer
     /// and ends the switch, as releasing Alt would. Returns whether the click
     /// was the switcher's: any click on its panel is, so a click between
@@ -387,9 +405,7 @@ impl State {
             Hit::Entry(index) => {
                 self.end_pointer_grab();
                 self.focus.select(index);
-                self.focus.finish_switch();
-                self.switcher.hide();
-                self.sync_focus();
+                self.finish_switch();
                 // The picked window is now under the pointer.
                 self.refresh_pointer_focus();
                 true
@@ -521,7 +537,7 @@ impl State {
         if !pointer.is_grabbed() {
             return;
         }
-        let focused = self.focus.current().and_then(|id| self.window(id));
+        let focused = self.focused_window().and_then(|id| self.window(id));
         if let Some(surface) = focused.and_then(|w| w.wl_surface()) {
             let popups: Vec<_> = PopupManager::popups_for_surface(surface).collect();
             for (popup, _) in popups {
@@ -624,6 +640,10 @@ impl State {
                 group => group_screen(&self.space, &self.windows, group, output).map(|r| r.size),
             })
             .collect();
+        let places: Vec<_> = view.entries[panel.first..panel.first + panel.count]
+            .iter()
+            .map(|entry| self.thumbnail_places(&entry.windows))
+            .collect();
         let images = self.switcher.images(&view, &panel, &screens, scale);
         let renderer = self.backend.renderer();
         let image_element = |renderer: &mut GlesRenderer, buffer: &MemoryRenderBuffer| {
@@ -647,13 +667,12 @@ impl State {
         };
 
         let mut elements = vec![SwitcherElement::Image(above)];
-        for slot in 0..panel.count {
-            let entry = &view.entries[panel.first + slot];
+        for (slot, entry_places) in places.iter().enumerate() {
             elements.extend(entry_thumbnails(
                 renderer,
                 &self.space,
                 &self.windows,
-                &entry.windows,
+                entry_places,
                 panel.thumb_box(slot),
                 origin,
                 output,
@@ -669,7 +688,9 @@ impl State {
 /// drawing on `output`. A single window fills its thumbnail, keeping its
 /// shape. A group's thumbnail is its screen scaled down, with each member
 /// where it sits on that screen, most recently used in front, so the group
-/// looks as it does on the screen. The screen is [`group_screen`].
+/// looks as it does on the screen. The screen is [`group_screen`]. `places`
+/// has the entry's windows and where they sit, from
+/// `State::thumbnail_places`; a member without a place is not drawn.
 ///
 /// A free function rather than a `State` method because the renderer is
 /// borrowed mutably out of the backend while the space and the windows are
@@ -679,7 +700,7 @@ pub(crate) fn entry_thumbnails(
     renderer: &mut GlesRenderer,
     space: &Space<Window>,
     windows: &[ManagedWindow],
-    entry_windows: &[WindowId],
+    places: &[(WindowId, Option<Point<i32, Logical>>)],
     thumb: Rectangle<i32, Logical>,
     origin: Point<i32, Physical>,
     output: &Output,
@@ -689,8 +710,8 @@ pub(crate) fn entry_thumbnails(
     let mut elements = Vec::new();
     // Where the windows go, how much they shrink, and for a group where
     // its screen is, which the members' positions are measured from.
-    let (area, factor, screen_loc) = match entry_windows {
-        [id] => {
+    let (area, factor, screen_loc) = match places {
+        [(id, _)] => {
             let Some(window) = find(*id) else {
                 return elements;
             };
@@ -702,7 +723,8 @@ pub(crate) fn entry_thumbnails(
             (area, area.size.w / size.w as f64, None)
         }
         _ => {
-            let Some(screen) = group_screen(space, windows, entry_windows, output) else {
+            let members: Vec<WindowId> = places.iter().map(|&(id, _)| id).collect();
+            let Some(screen) = group_screen(space, windows, &members, output) else {
                 return elements;
             };
             let Some((area, factor)) = screen_placement(thumb, screen.size) else {
@@ -715,7 +737,7 @@ pub(crate) fn entry_thumbnails(
         (origin.to_f64() + area.loc.to_physical(scale)).to_i32_round(),
         area.size.to_physical(scale).to_i32_round(),
     );
-    for &id in entry_windows {
+    for &(id, place) in places {
         let Some(window) = find(id) else {
             continue;
         };
@@ -725,7 +747,7 @@ pub(crate) fn entry_thumbnails(
         let window_geo = window.window.geometry();
         let offset = match screen_loc {
             None => Point::default(),
-            Some(screen_loc) => match space.element_location(&window.window) {
+            Some(screen_loc) => match place {
                 Some(loc) => (loc - screen_loc).to_f64().upscale(factor),
                 None => continue,
             },

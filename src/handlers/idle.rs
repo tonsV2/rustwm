@@ -291,8 +291,9 @@ impl State {
         self.set_idle_inhibited(inhibited);
     }
 
-    /// Whether `surface` belongs to something on screen: a mapped window or
-    /// a layer surface, or while locked, only a lock surface.
+    /// Whether `surface` belongs to something on screen: a mapped window that
+    /// is not minimized or a layer surface, or while locked, only a lock
+    /// surface.
     fn is_visible(&self, surface: &WlSurface) -> bool {
         let mut root = surface.clone();
         while let Some(parent) = get_parent(&root) {
@@ -304,7 +305,8 @@ impl State {
                 .outputs()
                 .any(|output| self.lock_surface(output).map(|s| s.wl_surface()) == Some(&root));
         }
-        self.window_for_surface(&root).is_some_and(|w| w.mapped)
+        self.window_for_surface(&root)
+            .is_some_and(|w| w.on_screen())
             || self.layer_for_surface(&root).is_some()
     }
 }

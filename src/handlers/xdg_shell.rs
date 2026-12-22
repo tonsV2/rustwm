@@ -14,7 +14,7 @@ use smithay::{
         PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
     },
 };
-use tracing::{debug, warn};
+use tracing::warn;
 
 use super::log_window;
 use crate::{focus::WindowId, layout::Layout, state::State, window::ManagedWindow};
@@ -41,6 +41,7 @@ impl XdgShellHandler for State {
             layout: None,
             output,
             mapped: false,
+            minimized: false,
             unzoomed: None,
             fullscreen: false,
             foreign_toplevel: None,
@@ -150,6 +151,16 @@ impl XdgShellHandler for State {
         self.set_fullscreen(surface.wl_surface(), false);
     }
 
+    /// A dialog goes only with its window, so its own request is ignored.
+    fn minimize_request(&mut self, surface: ToplevelSurface) {
+        if surface.parent().is_some() {
+            return;
+        }
+        if let Some(id) = self.window_for_surface(surface.wl_surface()).map(|w| w.id) {
+            self.minimize_window(id);
+        }
+    }
+
     fn title_changed(&mut self, surface: ToplevelSurface) {
         self.update_window_title(surface.wl_surface());
     }
@@ -220,39 +231,11 @@ impl State {
             return;
         };
         window.mapped = true;
-        let window = window.clone();
+        let element = window.window.clone();
         self.announce_window(id);
+        self.place_window(id);
 
-        let Some(area) = self.usable_area(&window.output) else {
-            return;
-        };
-        let location = match window.layout {
-            Some(layout) => {
-                let geo = layout.geometry(area);
-                (geo.x, geo.y)
-            }
-            // Dialogs go over their parent, or the middle without one.
-            None => match self.dialog_location(&window) {
-                Some(location) => (location.x, location.y),
-                None => {
-                    let size = window.window.geometry().size;
-                    (
-                        area.x + (area.width - size.w).max(0) / 2,
-                        area.y + (area.height - size.h).max(0) / 2,
-                    )
-                }
-            },
-        };
-        self.space
-            .map_element(window.window.clone(), location, false);
-        debug!(
-            window = id.0,
-            ?location,
-            size = ?window.window.geometry().size,
-            "window placed"
-        );
-
-        if let Some(toplevel) = window.window.toplevel() {
+        if let Some(toplevel) = element.toplevel() {
             log_window("window mapped", id.0, toplevel);
         }
         self.focus_window(id);
@@ -265,6 +248,7 @@ impl State {
             return;
         };
         window.mapped = false;
+        window.minimized = false;
         let element = window.window.clone();
         if let Some(toplevel) = element.toplevel() {
             log_window("window unmapped", id.0, toplevel);
