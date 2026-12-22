@@ -12,6 +12,7 @@ mod session_lock;
 mod shortcuts_inhibit;
 mod virtual_keyboard;
 mod virtual_pointer;
+mod wlr_foreign_toplevel;
 mod xdg_activation;
 mod xdg_shell;
 
@@ -55,6 +56,7 @@ pub use output_power::OutputPowerState;
 pub use session_lock::{LOCKED_BACKGROUND, ScreenLock};
 pub use virtual_keyboard::VirtualKeyboards;
 pub use virtual_pointer::VirtualPointers;
+pub use wlr_foreign_toplevel::WlrForeignToplevelState;
 pub use xdg_shell::handle_commit as handle_xdg_commit;
 
 use crate::state::State;

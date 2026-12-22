@@ -76,7 +76,10 @@ use crate::{
     fade::Fade,
     focus::{FocusHistory, WindowId},
     group::Groups,
-    handlers::{IdleNotifyState, OutputPowerState, ScreenLock, VirtualKeyboards, VirtualPointers},
+    handlers::{
+        IdleNotifyState, OutputPowerState, ScreenLock, VirtualKeyboards, VirtualPointers,
+        WlrForeignToplevelState,
+    },
     headless::HeadlessData,
     keyboard::Bindings,
     keymap,
@@ -195,6 +198,8 @@ pub struct State {
     pub image_copy_state: ImageCopyState,
     /// Shown windows, for screen sharing tools to offer.
     pub foreign_toplevel_list: ForeignToplevelListState,
+    /// The same windows for taskbars, which can also control them.
+    pub wlr_foreign_toplevel: WlrForeignToplevelState,
     pub session_lock_state: SessionLockManagerState,
     pub idle_notify: IdleNotifyState,
     #[allow(dead_code)]
@@ -326,6 +331,7 @@ impl State {
         let image_copy_state = ImageCopyState::new::<Self>(&dh);
         let foreign_toplevel_list =
             ForeignToplevelListState::new_with_filter::<Self>(&dh, crate::security::is_privileged);
+        let wlr_foreign_toplevel = WlrForeignToplevelState::new(&dh);
         let session_lock_state =
             SessionLockManagerState::new::<Self, _>(&dh, crate::security::is_privileged);
         let idle_notify = IdleNotifyState::new(&dh);
@@ -392,6 +398,7 @@ impl State {
             screencopy_state,
             image_copy_state,
             foreign_toplevel_list,
+            wlr_foreign_toplevel,
             session_lock_state,
             idle_notify,
             idle_inhibit_state,
@@ -450,6 +457,7 @@ impl State {
         self.after_layer_menu();
         self.update_idle_inhibit();
         self.end_session_after_dispatch();
+        self.refresh_taskbars();
         if let Err(err) = self.display_handle.flush_clients() {
             warn!(%err, "failed to flush clients");
         }
