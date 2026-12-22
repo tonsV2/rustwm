@@ -14,6 +14,7 @@ use serde::Serialize;
 
 use crate::{
     focus::WindowId,
+    icon::{IconState, WindowIcon},
     layout::{Layout, Rect},
     state::State,
     switcher::app_id_and_title,
@@ -42,6 +43,12 @@ pub struct ManagedWindow {
     /// The window's entry in ext-foreign-toplevel-list from when it is
     /// first shown, which screen sharing tools offer to share.
     pub foreign_toplevel: Option<ForeignToplevelHandle>,
+    /// The icon the window set for itself, shown instead of its
+    /// application's.
+    pub icon: Option<WindowIcon>,
+    /// An icon set, or unset with an inner `None`, since the last commit,
+    /// which applies it.
+    pub pending_icon: Option<Option<WindowIcon>>,
 }
 
 impl ManagedWindow {
@@ -132,6 +139,8 @@ pub struct WindowState {
     geometry: Option<Rect>,
     output: String,
     group: Option<u64>,
+    /// The icon the window set for itself.
+    icon: Option<IconState>,
 }
 
 impl State {
@@ -156,6 +165,7 @@ impl State {
             geometry,
             output: window.output.name(),
             group: self.groups.group_of(window.id).map(|group| group.raw()),
+            icon: window.icon.as_ref().map(WindowIcon::state),
         }
     }
 }

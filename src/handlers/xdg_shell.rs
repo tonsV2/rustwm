@@ -46,6 +46,8 @@ impl XdgShellHandler for State {
             unzoomed: None,
             fullscreen: false,
             foreign_toplevel: None,
+            icon: None,
+            pending_icon: None,
         });
     }
 

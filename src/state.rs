@@ -77,10 +77,11 @@ use crate::{
     focus::{FocusHistory, WindowId},
     group::Groups,
     handlers::{
-        IdleNotifyState, OutputPowerState, ScreenLock, VirtualKeyboards, VirtualPointers,
-        WlrForeignToplevelState,
+        IdleNotifyState, OutputPowerState, ScreenLock, ToplevelIconManager, VirtualKeyboards,
+        VirtualPointers, WlrForeignToplevelState,
     },
     headless::HeadlessData,
+    icon::WindowIcon,
     keyboard::Bindings,
     keymap,
     layout::{Layout, Rect},
@@ -330,6 +331,7 @@ impl State {
         let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(&dh);
         let xdg_activation_state = XdgActivationState::new::<Self>(&dh);
         let system_bell_state = XdgSystemBellState::new::<Self>(&dh);
+        ToplevelIconManager::create_global::<Self>(&dh);
         let screencopy_state = ScreencopyState::new::<Self>(&dh);
         let image_copy_state = ImageCopyState::new::<Self>(&dh);
         let foreign_toplevel_list =
@@ -524,6 +526,15 @@ impl State {
         self.windows
             .iter()
             .find(|w| w.wl_surface() == Some(surface))
+    }
+
+    /// The icon the only one of `windows` set for itself; `None` for a
+    /// group, which has no icon.
+    pub fn own_icon(&self, windows: &[WindowId]) -> Option<WindowIcon> {
+        match windows {
+            [id] => self.window(*id)?.icon.clone(),
+            _ => None,
+        }
     }
 
     /// The output new windows and layer surfaces go to.

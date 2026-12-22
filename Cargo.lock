@@ -1652,9 +1652,12 @@ dependencies = [
  "serde",
  "serde_json",
  "smithay",
+ "tempfile",
  "toml",
  "tracing",
  "tracing-subscriber",
+ "wayland-client",
+ "wayland-protocols",
  "xcursor",
 ]
 

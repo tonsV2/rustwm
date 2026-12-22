@@ -49,6 +49,7 @@ use self::{
 };
 use crate::{
     apps::{self, AppInfo},
+    icon::{IconCache, WindowIcon},
     logind::{Availability, Failure, PowerAction, Reply, Request},
     state::State,
     switcher::{SwitcherElement, app_id_and_title, image_src, load_font, text_width},
@@ -109,8 +110,7 @@ pub struct EndSession {
     /// Loaded on first use; the inner `None` means no font was found.
     font: Option<Option<Font>>,
     app_infos: HashMap<String, AppInfo>,
-    /// Icons by name and pixel size; `None` when the icon was not found.
-    icons: HashMap<(String, u32), Option<Pixmap>>,
+    icons: IconCache,
     /// The panel last drawn, for this view and scale.
     cache: Option<((View, u64), MemoryRenderBuffer)>,
     drawn: Option<Drawn>,
@@ -135,7 +135,7 @@ impl EndSession {
             dim_commit: CommitCounter::default(),
             font: None,
             app_infos: HashMap::new(),
-            icons: HashMap::new(),
+            icons: IconCache::default(),
             cache: None,
             drawn: None,
             powered_on_at: None,
@@ -187,22 +187,15 @@ impl EndSession {
         let key = (view, scale.to_bits());
         if self.cache.as_ref().is_none_or(|(cached, _)| *cached != key) {
             let icon_px = (draw::ROW_ICON as f64 * scale).round() as u32;
-            for row in &key.0.rows {
-                if let Some(icon) = &row.icon {
-                    self.icons
-                        .entry((icon.clone(), icon_px))
-                        .or_insert_with(|| apps::load_icon(icon, icon_px));
-                }
-            }
-            let icons: Vec<Option<&Pixmap>> = key
-                .0
-                .rows
+            let rows = &key.0.rows;
+            let icons: Vec<Option<Pixmap>> = rows
                 .iter()
                 .map(|row| {
-                    let icon = row.icon.as_ref()?;
-                    self.icons.get(&(icon.clone(), icon_px))?.as_ref()
+                    self.icons
+                        .window_icon(row.window_icon.as_ref(), row.icon.as_deref(), icon_px)
                 })
                 .collect();
+            let icons: Vec<Option<&Pixmap>> = icons.iter().map(Option::as_ref).collect();
             let font = self.font.get_or_insert_with(load_font).as_ref();
             let image = draw::draw(font, &key.0, layout, &icons, scale);
             let buffer = MemoryRenderBuffer::from_slice(
@@ -767,6 +760,7 @@ impl State {
                         name: inhibitor.who.clone(),
                         detail: inhibitor.why.clone(),
                         icon: None,
+                        window_icon: None,
                     })
                     .collect();
                 (action.title().to_string(), paragraphs, rows)
@@ -796,16 +790,15 @@ impl State {
 
     /// The applications with a window still open, each once.
     fn running_apps(&mut self) -> Vec<Row> {
-        let app_ids: Vec<String> = self
+        let windows: Vec<(String, Option<WindowIcon>)> = self
             .windows
             .iter()
             .filter(|w| w.mapped)
-            .filter_map(|w| w.wl_surface())
-            .map(|surface| app_id_and_title(surface).0)
+            .filter_map(|w| Some((app_id_and_title(w.wl_surface()?).0, w.icon.clone())))
             .collect();
         let mut seen = HashSet::new();
         let mut rows = Vec::new();
-        for app_id in app_ids {
+        for (app_id, window_icon) in windows {
             let app = self.end_session.app_info(&app_id);
             let name = if app.name.is_empty() {
                 "Unknown application".to_string()
@@ -817,6 +810,7 @@ impl State {
                     name,
                     detail: String::new(),
                     icon: app.icon,
+                    window_icon,
                 });
             }
         }

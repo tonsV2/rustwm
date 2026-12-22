@@ -14,6 +14,7 @@ mod gamma;
 mod group;
 mod handlers;
 mod headless;
+mod icon;
 mod input;
 mod keyboard;
 mod keymap;

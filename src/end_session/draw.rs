@@ -7,6 +7,7 @@ use resvg::tiny_skia::Pixmap;
 use smithay::utils::{Logical, Point, Rectangle};
 
 use crate::{
+    icon::WindowIcon,
     overview::draw_icon,
     switcher::{
         ACCENT, BACKGROUND, Canvas, HIGHLIGHT, Image, NAME_COLOR, RADIUS, TEXT_COLOR, TextStyle,
@@ -58,8 +59,10 @@ pub struct Row {
     pub name: String,
     /// Dimmer, beside the name; may be empty.
     pub detail: String,
-    /// An icon name; without one, the name's first letter is shown.
+    /// An icon name; without an icon, the name's first letter is shown.
     pub icon: Option<String>,
+    /// The icon the application's window set for itself, drawn instead.
+    pub window_icon: Option<WindowIcon>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -334,6 +337,7 @@ mod tests {
                     name: format!("App {i}"),
                     detail: String::new(),
                     icon: None,
+                    window_icon: None,
                 })
                 .collect(),
             more: 0,

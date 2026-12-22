@@ -54,6 +54,7 @@ use crate::{
     commands,
     focus::{WindowId, entries},
     group::Groups,
+    icon::IconCache,
     keyboard::Edit,
     layout::Direction,
     session::ChildEnv,
@@ -152,8 +153,7 @@ pub struct Overview {
     /// Loaded on first use; the inner `None` means no font was found.
     font: Option<Option<Font>>,
     app_infos: HashMap<String, AppInfo>,
-    /// Icons by name and pixel size; `None` when the icon was not found.
-    icons: HashMap<(String, u32), Option<Pixmap>>,
+    icons: IconCache,
     /// What is on screen, for pointer hit tests.
     scene: Option<Scene>,
     /// The images last drawn, reused while the scene and scale are the
@@ -325,7 +325,7 @@ impl Overview {
             sender,
             font: None,
             app_infos: HashMap::new(),
-            icons: HashMap::new(),
+            icons: IconCache::default(),
             scene: None,
             cache: None,
             hot_corner: HotCorner::default(),
@@ -350,18 +350,24 @@ impl Overview {
             .clone()
     }
 
-    fn load_icon(&mut self, name: &str, size: u32) {
-        self.icons
-            .entry((name.to_string(), size))
-            .or_insert_with(|| apps::load_icon(name, size));
-    }
-
     /// Loads a system action's symbolic icon, painted in the text colour
     /// since symbolic icons are drawn dark.
-    fn load_action_icon(&mut self, name: &str, size: u32) {
-        self.icons
-            .entry((name.to_string(), size))
-            .or_insert_with(|| apps::load_action_icon(name, size).map(|i| tint(i, TEXT_COLOR)));
+    fn load_action_icon(&mut self, name: &str, size: u32) -> Option<Pixmap> {
+        self.icons.get_or_load(name, size, |name, size| {
+            apps::load_action_icon(name, size).map(|icon| tint(icon, TEXT_COLOR))
+        })
+    }
+
+    /// The icon drawn for `item` at `scale`; `None` for one without, such
+    /// as a group or a file.
+    fn item_icon(&mut self, item: &Item, scale: f64) -> Option<Pixmap> {
+        let px = |size: i32| (size as f64 * scale).round() as u32;
+        match item {
+            Item::Window { entry, .. } => entry.load_icon(&mut self.icons, px(ICON_SIZE)),
+            Item::App { icon, .. } => self.icons.themed(icon.as_deref()?, px(ROW_ICON)),
+            Item::System { action } => self.load_action_icon(action.icon_name(), px(ROW_ICON)),
+            Item::File { .. } => None,
+        }
     }
 
     /// The `system` actions and applications matching the query, best
@@ -413,39 +419,12 @@ impl Overview {
             cached != scene || *cached_scale != scale.to_bits()
         });
         if stale {
-            let px = |size: i32| (size as f64 * scale).round() as u32;
-            for placed in &scene.items {
-                match &placed.item {
-                    Item::Window { entry, .. } => {
-                        // A group has no app, so no icon.
-                        if let Some(icon) = entry.app.as_ref().and_then(|app| app.icon.as_ref()) {
-                            self.load_icon(icon, px(ICON_SIZE));
-                        }
-                    }
-                    Item::App {
-                        icon: Some(icon), ..
-                    } => self.load_icon(icon, px(ROW_ICON)),
-                    Item::System { action } => {
-                        self.load_action_icon(action.icon_name(), px(ROW_ICON))
-                    }
-                    _ => {}
-                }
-            }
-            let icons: Vec<Option<&Pixmap>> = scene
+            let icons: Vec<Option<Pixmap>> = scene
                 .items
                 .iter()
-                .map(|placed| {
-                    let (icon, size) = match &placed.item {
-                        Item::Window { entry, .. } => {
-                            (entry.app.as_ref()?.icon.as_deref()?, px(ICON_SIZE))
-                        }
-                        Item::App { icon, .. } => (icon.as_deref()?, px(ROW_ICON)),
-                        Item::System { action } => (action.icon_name(), px(ROW_ICON)),
-                        Item::File { .. } => return None,
-                    };
-                    self.icons.get(&(icon.to_string(), size))?.as_ref()
-                })
+                .map(|placed| self.item_icon(&placed.item, scale))
                 .collect();
+            let icons: Vec<Option<&Pixmap>> = icons.iter().map(Option::as_ref).collect();
             let font = self.font.get_or_insert_with(load_font).as_ref();
             let (below, above) = draw(font, scene, &icons, scale);
             let buffer = |image: Image| {
@@ -916,7 +895,8 @@ impl State {
                     titles.push(title);
                 }
                 if !windows.is_empty() {
-                    tiles.push(Entry::new(windows, apps, titles));
+                    let icon = self.own_icon(&windows);
+                    tiles.push(Entry::new(windows, apps, titles).with_icon(icon));
                 }
             }
             // Keep the highlight on its windows when the order changed.
@@ -1898,6 +1878,7 @@ mod tests {
                 name: name.into(),
                 icon: None,
             }),
+            icon: None,
             name: app.unwrap_or("Ghostty, Firefox").into(),
             title: title.into(),
         }

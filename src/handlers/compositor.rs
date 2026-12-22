@@ -48,6 +48,7 @@ impl CompositorHandler for State {
             }
         }
 
+        self.commit_window_icon(surface);
         self.popups.commit(surface);
         handle_xdg_commit(self, surface);
         handle_layer_commit(self, surface);

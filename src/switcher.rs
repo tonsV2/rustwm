@@ -58,6 +58,7 @@ use crate::{
     apps::{self, AppInfo},
     focus::{self, WindowId},
     group::GroupId,
+    icon::{IconCache, WindowIcon},
     state::State,
     window::ManagedWindow,
 };
@@ -138,6 +139,9 @@ pub struct Entry {
     pub windows: Vec<WindowId>,
     /// The window's application; `None` for a group, which has no icon.
     pub app: Option<AppInfo>,
+    /// The icon the window set for itself, drawn instead of its
+    /// application's.
+    pub icon: Option<WindowIcon>,
     /// The application's name, or a group's application names, under the
     /// thumbnail in the switcher and under a title-less tile in the
     /// overview.
@@ -156,6 +160,7 @@ impl Entry {
             return Entry {
                 name: app.name.clone(),
                 app: Some(app.clone()),
+                icon: None,
                 title: titles.concat(),
                 windows,
             };
@@ -170,9 +175,21 @@ impl Entry {
         Entry {
             windows,
             app: None,
+            icon: None,
             name: names.join(", "),
             title: titles.join(" · "),
         }
+    }
+
+    pub(crate) fn with_icon(self, icon: Option<WindowIcon>) -> Entry {
+        Entry { icon, ..self }
+    }
+
+    /// The entry's icon at `size` pixels; `None` for a group, or when there
+    /// is none to be found.
+    pub(crate) fn load_icon(&self, icons: &mut IconCache, size: u32) -> Option<Pixmap> {
+        let app = self.app.as_ref()?;
+        icons.window_icon(self.icon.as_ref(), app.icon.as_deref(), size)
     }
 }
 
@@ -218,8 +235,7 @@ pub struct Switcher {
     /// they show the windows as they are now.
     cache: Option<(CacheKey, Images)>,
     apps: HashMap<String, AppInfo>,
-    /// Icons by name and pixel size; `None` when the icon was not found.
-    icons: HashMap<(String, u32), Option<Pixmap>>,
+    icons: IconCache,
 }
 
 #[derive(PartialEq)]
@@ -255,13 +271,6 @@ impl Switcher {
             .clone()
     }
 
-    fn icon(&mut self, name: &str, size: u32) -> Option<&Pixmap> {
-        self.icons
-            .entry((name.to_string(), size))
-            .or_insert_with(|| apps::load_icon(name, size))
-            .as_ref()
-    }
-
     /// Draws the panel and icons for `view`, or reuses the last drawing.
     /// `screens` has the screen each shown group is drawn as, see [`draw`].
     fn images(
@@ -281,19 +290,11 @@ impl Switcher {
         if stale {
             let s = (panel.width as f64 * scale).round() / panel.width as f64;
             let icon_px = (ICON_SIZE as f64 * s).round() as u32;
-            // Load the icons first; the font is borrowed while drawing.
-            for entry in &view.entries[panel.first..panel.first + panel.count] {
-                if let Some(icon) = entry.app.as_ref().and_then(|app| app.icon.as_ref()) {
-                    self.icon(icon, icon_px);
-                }
-            }
-            let icons: Vec<Option<&Pixmap>> = view.entries[panel.first..panel.first + panel.count]
+            let icons: Vec<Option<Pixmap>> = view.entries[panel.first..panel.first + panel.count]
                 .iter()
-                .map(|entry| {
-                    let icon = entry.app.as_ref()?.icon.as_ref()?;
-                    self.icons.get(&(icon.clone(), icon_px))?.as_ref()
-                })
+                .map(|entry| entry.load_icon(&mut self.icons, icon_px))
                 .collect();
+            let icons: Vec<Option<&Pixmap>> = icons.iter().map(Option::as_ref).collect();
             let font = self.font.get_or_insert_with(load_font).as_ref();
             let (below, above) = draw(font, view, panel, &icons, screens, scale);
             let buffer = |image: Image| {
@@ -595,7 +596,8 @@ impl State {
                 apps.push(self.switcher.app(&app_id));
                 titles.push(title);
             }
-            entries.push(Entry::new(windows, apps, titles));
+            let icon = self.own_icon(&windows);
+            entries.push(Entry::new(windows, apps, titles).with_icon(icon));
         }
         Some(View {
             entries,
@@ -1651,6 +1653,7 @@ mod tests {
                         name: "App".into(),
                         icon: None,
                     }),
+                    icon: None,
                     name: "App".into(),
                     title: format!("Window {i}"),
                 })
@@ -2035,6 +2038,7 @@ mod tests {
         view.entries[0] = Entry {
             windows: vec![WindowId(7), WindowId(8)],
             app: None,
+            icon: None,
             name: "Ghostty".into(),
             title: "htop · k9s".into(),
         };
@@ -2116,6 +2120,7 @@ mod tests {
         view.entries[0] = Entry {
             windows: vec![WindowId(7), WindowId(8)],
             app: None,
+            icon: None,
             name: "Ghostty".into(),
             title: String::new(),
         };

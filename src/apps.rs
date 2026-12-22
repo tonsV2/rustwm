@@ -410,18 +410,25 @@ fn render_icon(path: &Path, size: u32) -> Option<tiny_skia::Pixmap> {
         resvg::render(&tree, transform, &mut pixmap.as_mut());
     } else {
         let image = tiny_skia::Pixmap::decode_png(&data).ok()?;
-        let (w, h) = (image.width() as f32, image.height() as f32);
-        let scale = size as f32 / w.max(h);
-        let transform = tiny_skia::Transform::from_scale(scale, scale).post_translate(
-            (size as f32 - w * scale) / 2.0,
-            (size as f32 - h * scale) / 2.0,
-        );
-        let paint = tiny_skia::PixmapPaint {
-            quality: tiny_skia::FilterQuality::Bicubic,
-            ..Default::default()
-        };
-        pixmap.draw_pixmap(0, 0, image.as_ref(), &paint, transform, None);
+        return fit_pixmap(&image, size);
     }
+    Some(pixmap)
+}
+
+/// `image` scaled to fit a `size` by `size` pixel square, and centred in it.
+pub fn fit_pixmap(image: &tiny_skia::Pixmap, size: u32) -> Option<tiny_skia::Pixmap> {
+    let mut pixmap = tiny_skia::Pixmap::new(size, size)?;
+    let (w, h) = (image.width() as f32, image.height() as f32);
+    let scale = size as f32 / w.max(h);
+    let transform = tiny_skia::Transform::from_scale(scale, scale).post_translate(
+        (size as f32 - w * scale) / 2.0,
+        (size as f32 - h * scale) / 2.0,
+    );
+    let paint = tiny_skia::PixmapPaint {
+        quality: tiny_skia::FilterQuality::Bicubic,
+        ..Default::default()
+    };
+    pixmap.draw_pixmap(0, 0, image.as_ref(), &paint, transform, None);
     Some(pixmap)
 }
 
