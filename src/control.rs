@@ -208,6 +208,8 @@ impl State {
             outputs,
             windows: self.windows.iter().map(|w| self.window_state(w)).collect(),
             focus: self.focused_window().map(|id| id.0),
+            desktop: self.desktops.current().number(),
+            history: self.focus.order().iter().map(|id| id.0).collect(),
             keyboard_focus: self.keyboard_focus_kind(),
             overview: self.overview.state(),
             switching: self.focus.is_switching(),
@@ -269,6 +271,11 @@ struct TestState {
     outputs: Vec<OutputState>,
     windows: Vec<WindowState>,
     focus: Option<u64>,
+    /// The current desktop's number, from 1.
+    desktop: usize,
+    /// The current desktop's windows, most recently used first, as Alt+Tab
+    /// and the overview list them.
+    history: Vec<u64>,
     keyboard_focus: Option<&'static str>,
     overview: OverviewState,
     switching: bool,

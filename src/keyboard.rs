@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 
-use crate::layout::Direction;
+use crate::{desktops::Desktop, layout::Direction};
 
 /// The keys the bindings care about, already translated from keysyms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,9 +138,11 @@ pub enum Action {
     Close,
     /// Minimize the focused window (Super+h).
     Minimize,
-    /// Focus the nth window in the order they were opened, from 1 (Super+1
-    /// to Super+9).
-    FocusNth(usize),
+    /// Show another desktop (Super+1 to Super+9).
+    SwitchDesktop(Desktop),
+    /// Move the focused window to another desktop (Super+Shift+1 to
+    /// Super+Shift+9).
+    MoveToDesktop(Desktop),
     /// Group the snapped windows on screen (Super+g).
     Group,
     /// Take the focused window out of its group (Super+Shift+g).
@@ -342,7 +344,7 @@ impl Bindings {
     }
 
     /// What Super plus `key`, with or without Shift, does: snap, close,
-    /// minimize, group, focus by number or start an app. These work the same on the
+    /// minimize, group, change desktop or start an app. These work the same on the
     /// desktop and in the overview.
     fn super_shortcut(&mut self, key: Key, mods: Mods) -> Option<Action> {
         if !mods.logo || mods.alt || mods.ctrl {
@@ -358,6 +360,7 @@ impl Bindings {
                 })
             }
             Key::Char('g') if mods.shift => Some(Action::Ungroup),
+            Key::Digit(n) if mods.shift => Desktop::from_number(n).map(Action::MoveToDesktop),
             key if mods.shift => App::for_key(key, true).map(Action::Spawn),
             key => super_action(key),
         }
@@ -401,7 +404,7 @@ fn super_action(key: Key) -> Option<Action> {
         Key::Char('h') => Some(Action::Minimize),
         Key::Char('g') => Some(Action::Group),
         Key::Char('n') => Some(Action::ToggleNightLight),
-        Key::Digit(n) => Some(Action::FocusNth(n as usize)),
+        Key::Digit(n) => Desktop::from_number(n).map(Action::SwitchDesktop),
         _ => None,
     }
 }
@@ -488,6 +491,10 @@ fn locked_action(key: Key) -> Option<Action> {
 mod tests {
     use super::*;
 
+    fn desktop(number: u8) -> Desktop {
+        Desktop::from_number(number).unwrap()
+    }
+
     const SUPER: u32 = 133;
     const ALT: u32 = 64;
     const TAB: u32 = 23;
@@ -573,7 +580,18 @@ mod tests {
             (G, Key::Char('g'), logo(), Action::Group),
             (G, Key::Char('g'), shift_logo, Action::Ungroup),
             (N, Key::Char('n'), logo(), Action::ToggleNightLight),
-            (THREE, Key::Digit(3), logo(), Action::FocusNth(3)),
+            (
+                THREE,
+                Key::Digit(3),
+                logo(),
+                Action::SwitchDesktop(desktop(3)),
+            ),
+            (
+                THREE,
+                Key::Digit(3),
+                shift_logo,
+                Action::MoveToDesktop(desktop(3)),
+            ),
             (
                 LEFT,
                 Key::Arrow(Direction::Left),
@@ -1038,7 +1056,7 @@ mod tests {
             (B, Key::Char('b'), Action::Spawn(App::Browser)),
             (Q, Key::Char('q'), Action::Close),
             (H, Key::Char('h'), Action::Minimize),
-            (THREE, Key::Digit(3), Action::FocusNth(3)),
+            (THREE, Key::Digit(3), Action::SwitchDesktop(desktop(3))),
             (G, Key::Char('g'), Action::Group),
             (N, Key::Char('n'), Action::ToggleNightLight),
         ];
@@ -1080,6 +1098,36 @@ mod tests {
         assert_eq!(
             b.key(G, Key::Char('g'), false, super_shift),
             Outcome::intercept(None)
+        );
+    }
+
+    #[test]
+    fn super_digits_switch_and_super_shift_digits_move() {
+        let mut b = Bindings::default();
+        let super_shift = Mods {
+            shift: true,
+            ..logo()
+        };
+        assert_eq!(
+            b.key(THREE, Key::Digit(3), true, logo()),
+            Outcome::intercept(Some(Action::SwitchDesktop(desktop(3))))
+        );
+        b.key(THREE, Key::Digit(3), false, logo());
+        assert_eq!(
+            b.key(THREE, Key::Digit(3), true, super_shift),
+            Outcome::intercept(Some(Action::MoveToDesktop(desktop(3))))
+        );
+        assert_eq!(
+            b.key(THREE, Key::Digit(3), false, super_shift),
+            Outcome::intercept(None)
+        );
+        let shift = Mods {
+            shift: true,
+            ..none()
+        };
+        assert_eq!(
+            b.key(THREE, Key::Digit(3), true, shift),
+            Outcome::forward(None)
         );
     }
 

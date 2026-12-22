@@ -42,6 +42,7 @@ impl XdgShellHandler for State {
             output,
             mapped: false,
             minimized: false,
+            elsewhere: false,
             unzoomed: None,
             fullscreen: false,
             foreign_toplevel: None,
@@ -62,7 +63,7 @@ impl XdgShellHandler for State {
         log_window("window destroyed", window.id.0, &surface);
 
         self.space.unmap_elem(&window.window);
-        self.focus.remove(window.id);
+        self.leave_desktop(window.id);
         self.groups.remove(window.id);
         self.sync_focus();
     }
@@ -233,12 +234,13 @@ impl State {
         window.mapped = true;
         let element = window.window.clone();
         self.announce_window(id);
-        self.place_window(id);
-
         if let Some(toplevel) = element.toplevel() {
             log_window("window mapped", id.0, toplevel);
         }
-        self.focus_window(id);
+        if self.open_on_desktop(id) {
+            self.place_window(id);
+            self.focus_window(id);
+        }
     }
 
     /// Hides a window whose client removed its buffer. The window stays
@@ -255,7 +257,7 @@ impl State {
         }
 
         self.space.unmap_elem(&element);
-        self.focus.remove(id);
+        self.leave_desktop(id);
         self.sync_focus();
     }
 

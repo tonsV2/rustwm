@@ -69,6 +69,7 @@ use crate::{
     bell::Bell,
     capture::{image_copy::ImageCopyState, screencopy::ScreencopyState},
     config::{Config, KeyboardConfig},
+    desktops::Desktops,
     end_session::EndSession,
     fade::Fade,
     focus::{FocusHistory, WindowId},
@@ -222,7 +223,9 @@ pub struct State {
     /// Every toplevel the compositor knows about, mapped or not.
     pub windows: Vec<ManagedWindow>,
     next_window_id: u64,
+    /// The current desktop's focus history; `desktops` keeps the others.
     pub focus: FocusHistory,
+    pub desktops: Desktops,
     pub groups: Groups,
     /// The focused window and its layout when the current Super hold started, so a group member zoomed to full screen can go back to that tile.
     pub snap_hold: Option<(WindowId, Layout)>,
@@ -394,6 +397,7 @@ impl State {
             windows: Vec::new(),
             next_window_id: 0,
             focus: FocusHistory::default(),
+            desktops: Desktops::default(),
             groups: Groups::default(),
             snap_hold: None,
             bindings: Bindings::default(),
@@ -550,7 +554,8 @@ impl State {
         } else {
             self.apply_layout(id);
         }
-        if fullscreen {
+        // A video going full screen on a desktop not shown stays there.
+        if fullscreen && !self.desktops.is_elsewhere(id) {
             self.focus_window(id);
         }
     }

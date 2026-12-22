@@ -72,7 +72,7 @@ impl State {
 
     /// Focuses a window because the user, its client or its appearing asked
     /// for it, recording it as most recently used. A minimized window comes
-    /// back first.
+    /// back first, and a window on another desktop brings that desktop.
     pub fn focus_window(&mut self, id: WindowId) {
         self.focus_entry(&[id]);
     }
@@ -92,11 +92,13 @@ impl State {
         }
     }
 
-    /// Restores `windows` and focuses the first.
+    /// Restores `windows` and focuses the first, showing its desktop if
+    /// it is on another one.
     fn focus_entry(&mut self, windows: &[WindowId]) {
         let Some(&first) = windows.first() else {
             return;
         };
+        self.show_desktop_of(first);
         let mut restored = Vec::new();
         for &id in windows.iter().rev() {
             restored.extend(self.restore_window(id));
@@ -144,7 +146,7 @@ impl State {
 
     /// Closes the menus open on `windows`, whose grabs would keep the
     /// keyboard and the pointer from the window focused next.
-    fn close_menus_of(&mut self, windows: &[WindowId]) {
+    pub fn close_menus_of(&mut self, windows: &[WindowId]) {
         let mut closed = false;
         for &id in windows {
             let Some(surface) = self.window(id).and_then(|w| w.wl_surface()) else {
