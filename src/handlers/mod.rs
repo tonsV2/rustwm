@@ -9,6 +9,7 @@ mod layer_shell;
 mod output_power;
 mod pointer_constraints;
 mod session_lock;
+mod shortcuts_inhibit;
 mod xdg_activation;
 mod xdg_shell;
 
