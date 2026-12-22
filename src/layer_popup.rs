@@ -11,6 +11,8 @@ use smithay::{
     },
     desktop::{PopupGrab, PopupManager, PopupUngrabStrategy, layer_map_for_output},
     output::Output,
+    reexports::wayland_server::Resource,
+    utils::SERIAL_COUNTER,
     wayland::shell::wlr_layer::Layer,
 };
 
@@ -100,8 +102,45 @@ impl State {
     /// they belong to the overview or the focused window.
     pub fn after_layer_menu(&mut self) {
         if self.layer_menu.is_some() && !self.layer_menu_open() {
+            self.focus_layer_menu_root();
+            self.end_layer_menu_pointer_grab();
             self.close_layer_menu();
             self.sync_focus();
+            self.refresh_pointer_focus();
+        }
+    }
+
+    /// Smithay ends a finished menu's pointer grab only on the next pointer
+    /// event, and swallows that event: the next move would not reach the
+    /// panel, which would take the click after it at the old position.
+    fn end_layer_menu_pointer_grab(&mut self) {
+        let Some(serial) = self.layer_menu.as_ref().map(|grab| grab.serial()) else {
+            return;
+        };
+        if let Some(pointer) = self.seat.get_pointer()
+            && pointer.has_grab(serial)
+        {
+            let time = self.start_time.elapsed().as_millis() as u32;
+            pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), time);
+        }
+    }
+
+    /// Gives the keyboard to the closed menu's layer surface for a moment,
+    /// as Smithay does on the next key. No leave is sent for a destroyed
+    /// popup, so without this enter and the leave that follows it GTK 3
+    /// keeps the dead menu as its keyboard focus and closes every later menu
+    /// as soon as it opens.
+    fn focus_layer_menu_root(&mut self) {
+        let Some(root) = self
+            .layer_menu
+            .as_ref()
+            .and_then(|grab| grab.current_grab())
+            .filter(|root| root.is_alive())
+        else {
+            return;
+        };
+        if let Some(keyboard) = self.seat.get_keyboard() {
+            keyboard.set_focus(self, Some(root), SERIAL_COUNTER.next_serial());
         }
     }
 }
