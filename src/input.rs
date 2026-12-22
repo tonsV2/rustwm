@@ -79,7 +79,22 @@ impl State {
     pub fn inject_pointer_motion(&mut self, pos: Point<f64, Logical>) {
         self.user_activity(Activity::Other);
         let time = self.input_time();
+        let pos = self.clamp_to_screen(pos);
         self.move_pointer(pos, None, time);
+    }
+
+    /// `pos` moved onto the screen, as a mouse cannot leave it.
+    fn clamp_to_screen(&self, mut pos: Point<f64, Logical>) -> Point<f64, Logical> {
+        if let Some(geo) = self
+            .primary_output()
+            .and_then(|o| self.space.output_geometry(&o))
+        {
+            let max_x = (geo.loc.x + geo.size.w - 1) as f64;
+            let max_y = (geo.loc.y + geo.size.h - 1) as f64;
+            pos.x = pos.x.clamp(geo.loc.x as f64, max_x);
+            pos.y = pos.y.clamp(geo.loc.y as f64, max_y);
+        }
+        pos
     }
 
     pub fn inject_pointer_button(&mut self, button: u32, state: ButtonState) {
@@ -418,16 +433,7 @@ impl State {
             utime: event.time(),
         };
 
-        // Keep the pointer on the screen.
-        if let Some(geo) = self
-            .primary_output()
-            .and_then(|o| self.space.output_geometry(&o))
-        {
-            let max_x = (geo.loc.x + geo.size.w - 1) as f64;
-            let max_y = (geo.loc.y + geo.size.h - 1) as f64;
-            pos.x = pos.x.clamp(geo.loc.x as f64, max_x);
-            pos.y = pos.y.clamp(geo.loc.y as f64, max_y);
-        }
+        pos = self.clamp_to_screen(pos);
 
         self.move_pointer(pos, Some(relative), event.time_msec());
     }

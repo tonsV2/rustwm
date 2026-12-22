@@ -105,6 +105,9 @@ fn parse_number(text: &str) -> Result<f64, String> {
         .ok_or_else(|| format!("{text:?} is not a number"))
 }
 
+/// The highest evdev key code (`KEY_MAX`).
+const KEY_MAX: u32 = 0x2ff;
+
 /// The evdev code of a key: a name from the table, or else a number. The
 /// names come first, so `1` is the key 1 rather than evdev code 1 (Esc).
 pub fn key_code(name: &str) -> Option<u32> {
@@ -159,7 +162,7 @@ pub fn key_code(name: &str) -> Option<u32> {
         _ => {
             return function_key(name)
                 .or_else(|| single_char_key(name, &LETTERS))
-                .or_else(|| name.parse().ok());
+                .or_else(|| name.parse().ok().filter(|&code| code <= KEY_MAX));
         }
     };
     Some(code)
@@ -332,7 +335,8 @@ mod tests {
         for (name, code) in expected {
             assert_eq!(key_code(name), Some(code), "{name}");
         }
-        for name in ["f0", "f13", "A", "ab", "", "-1"] {
+        assert_eq!(key_code("767"), Some(767));
+        for name in ["f0", "f13", "A", "ab", "", "-1", "768", "4294967295"] {
             assert_eq!(key_code(name), None, "{name}");
         }
     }

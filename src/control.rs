@@ -47,6 +47,8 @@ const MAX_REQUEST: usize = 256;
 const MAX_CONNECTIONS: usize = 16;
 /// A connection that has not sent its request by then is closed.
 const CONNECTION_DEADLINE: Duration = Duration::from_secs(2);
+/// How long writing a reply may block the compositor.
+const REPLY_DEADLINE: Duration = Duration::from_millis(500);
 /// How long the socket stops accepting after an accept error, such as
 /// running out of file descriptors. The listener is level-triggered, so
 /// without a pause it would spin on the same error.
@@ -400,13 +402,22 @@ impl Connection {
             Ok(line) => state.control_reply(line.trim()),
             Err(_) => format!("{ERROR_PREFIX}{USAGE}"),
         };
-        // A reply this short fits in the socket's buffer, so it is written
-        // whole without waiting.
-        if let Err(err) = stream.write_all(format!("{reply}\n").as_bytes()) {
+        if let Err(err) = write_reply(stream, &reply) {
             debug!(%err, "failed to answer a control request");
         }
         PostAction::Remove
     }
+}
+
+/// Writes `reply` and its newline whole. The night light's replies fit in
+/// the socket's buffer, so they go out at once. `test state` can be larger
+/// than the buffer, so the stream blocks for the rest, at most
+/// [`REPLY_DEADLINE`]: only a headless test compositor sends such replies,
+/// and a test client reads them straight away.
+fn write_reply(mut stream: &UnixStream, reply: &str) -> std::io::Result<()> {
+    stream.set_nonblocking(false)?;
+    stream.set_write_timeout(Some(REPLY_DEADLINE))?;
+    stream.write_all(format!("{reply}\n").as_bytes())
 }
 
 /// What Waybar's custom module shows, as its JSON. Empty text hides the
