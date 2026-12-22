@@ -6,11 +6,19 @@
 //! the real keymap back on the next real key. rustwm handles the requests
 //! first, for what Smithay leaves out: nothing is typed into the lock
 //! screen, typing counts as user activity, and keys and modifiers still held
-//! when a virtual keyboard goes away are released.
+//! when a virtual keyboard goes away are released. The keymap is copied
+//! into rustwm's own memory file before Smithay maps it, see [`copy_keymap`].
+
+use std::{
+    fs::File,
+    io::{self, Write},
+    os::{fd::OwnedFd, unix::fs::FileExt},
+};
 
 use smithay::{
     backend::input::KeyState,
     reexports::{
+        rustix::fs::{MemfdFlags, memfd_create},
         wayland_protocols_misc::zwp_virtual_keyboard_v1::server::{
             zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1,
             zwp_virtual_keyboard_v1::{self, ZwpVirtualKeyboardV1},
@@ -27,6 +35,35 @@ use smithay::{
 };
 
 use crate::state::State;
+
+/// The largest keymap accepted. Real ones are well under 100 KiB.
+const MAX_KEYMAP_SIZE: u32 = 1 << 20;
+
+/// A copy of the client's keymap in a memory file of rustwm's own.
+/// libxkbcommon maps the file it is given for the size the client claims,
+/// and reading past the end of a shorter file, or of one the client shrinks
+/// while it is mapped, kills rustwm with SIGBUS. `pread` instead fails
+/// cleanly on a short file.
+fn copy_keymap(fd: OwnedFd, size: u32) -> io::Result<OwnedFd> {
+    if size == 0 || size > MAX_KEYMAP_SIZE {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("keymap size {size} is outside 1..={MAX_KEYMAP_SIZE}"),
+        ));
+    }
+    let file = File::from(fd);
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "keymap is not a regular file",
+        ));
+    }
+    let mut keymap = vec![0; size as usize];
+    file.read_exact_at(&mut keymap, 0)?;
+    let mut copy = File::from(memfd_create("rustwm-keymap", MemfdFlags::CLOEXEC)?);
+    copy.write_all(&keymap)?;
+    Ok(copy.into())
+}
 
 /// The virtual keyboards in use.
 #[derive(Debug)]
@@ -183,6 +220,18 @@ impl Dispatch<ZwpVirtualKeyboardV1, KeyboardData> for State {
         if !state.accept_virtual_key_request(resource, &request) {
             return;
         }
+        let request = match request {
+            zwp_virtual_keyboard_v1::Request::Keymap { format, fd, size } => {
+                match copy_keymap(fd, size) {
+                    Ok(fd) => zwp_virtual_keyboard_v1::Request::Keymap { format, fd, size },
+                    Err(err) => {
+                        tracing::warn!("ignoring a virtual keyboard's keymap: {err}");
+                        return;
+                    }
+                }
+            }
+            request => request,
+        };
         let uses_modifiers = matches!(
             request,
             zwp_virtual_keyboard_v1::Request::Key { .. }
@@ -217,5 +266,54 @@ impl Dispatch<ZwpVirtualKeyboardV1, KeyboardData> for State {
             let keyboard = keyboards.swap_remove(index);
             state.release_virtual_keyboard(keyboard);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file_with(contents: &[u8]) -> File {
+        let mut file = File::from(memfd_create("test-keymap", MemfdFlags::CLOEXEC).unwrap());
+        file.write_all(contents).unwrap();
+        file
+    }
+
+    fn read_all(fd: OwnedFd) -> Vec<u8> {
+        let file = File::from(fd);
+        let mut contents = vec![0; file.metadata().unwrap().len() as usize];
+        file.read_exact_at(&mut contents, 0).unwrap();
+        contents
+    }
+
+    #[test]
+    fn a_keymap_claimed_larger_than_its_file_is_rejected() {
+        let file = file_with(b"xkb_keymap {");
+        assert!(copy_keymap(file.into(), 64 << 20).is_err());
+        let file = file_with(b"xkb_keymap {");
+        assert!(copy_keymap(file.into(), 13).is_err());
+    }
+
+    #[test]
+    fn empty_and_oversized_keymaps_are_rejected() {
+        let file = file_with(b"xkb_keymap {");
+        assert!(copy_keymap(file.into(), 0).is_err());
+        let file = file_with(&vec![b' '; MAX_KEYMAP_SIZE as usize + 1]);
+        assert!(copy_keymap(file.into(), MAX_KEYMAP_SIZE + 1).is_err());
+    }
+
+    #[test]
+    fn a_pipe_is_rejected() {
+        let (reader, _writer) = smithay::reexports::rustix::pipe::pipe().unwrap();
+        assert!(copy_keymap(reader, 12).is_err());
+    }
+
+    #[test]
+    fn the_copy_has_the_claimed_size_and_outlives_changes_to_the_original() {
+        let file = file_with(b"xkb_keymap {};\0trailing");
+        let original = file.try_clone().unwrap();
+        let copy = copy_keymap(file.into(), 15).unwrap();
+        original.set_len(0).unwrap();
+        assert_eq!(read_all(copy), b"xkb_keymap {};\0");
     }
 }
