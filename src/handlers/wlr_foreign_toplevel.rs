@@ -8,7 +8,7 @@
 //! changes.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     time::{Duration, Instant},
 };
 
@@ -53,7 +53,7 @@ pub struct WlrForeignToplevelState {
     managers: Vec<ZwlrForeignToplevelManagerV1>,
     entries: Vec<Entry>,
     /// Requests waiting for [`State::carry_out_taskbar_requests`].
-    pending: HashMap<WindowId, Pending>,
+    queue: RequestQueue,
     throttle: Throttle,
     /// Wakes the loop when a throttled window may change again.
     timer: Option<RegistrationToken>,
@@ -85,43 +85,74 @@ struct Details {
     parent: Option<ZwlrForeignToplevelHandleV1>,
 }
 
-/// What taskbars asked of one window since its last change. A later request
-/// replaces an earlier one of the same kind: of a burst of activate and
-/// minimize, only the last matters.
-#[derive(Debug, Default, PartialEq)]
-struct Pending {
-    focus: Option<FocusRequest>,
-    fullscreen: Option<bool>,
-    maximize: bool,
-    close: bool,
-}
+/// The most requests kept waiting. Past it the oldest are dropped, so a
+/// flood still ends in the state its last requests ask for.
+const MAX_QUEUED_REQUESTS: usize = 64;
 
+/// What a taskbar can ask of a window.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum FocusRequest {
+enum TaskbarAction {
     Activate,
     Minimize,
     Unminimize,
+    Fullscreen(bool),
+    Maximize,
+    Close,
 }
 
-impl Pending {
-    /// Returns false for requests that change nothing.
-    fn add(&mut self, request: zwlr_foreign_toplevel_handle_v1::Request) -> bool {
+impl TaskbarAction {
+    /// `None` for requests that change nothing.
+    fn from_request(request: zwlr_foreign_toplevel_handle_v1::Request) -> Option<Self> {
         use zwlr_foreign_toplevel_handle_v1::Request;
 
-        match request {
-            Request::Activate { .. } => self.focus = Some(FocusRequest::Activate),
-            Request::SetMinimized => self.focus = Some(FocusRequest::Minimize),
-            Request::UnsetMinimized => self.focus = Some(FocusRequest::Unminimize),
-            Request::Close => self.close = true,
-            Request::SetMaximized => self.maximize = true,
+        Some(match request {
+            Request::Activate { .. } => Self::Activate,
+            Request::SetMinimized => Self::Minimize,
+            Request::UnsetMinimized => Self::Unminimize,
+            Request::Close => Self::Close,
+            Request::SetMaximized => Self::Maximize,
             // The requested output is ignored: there is only one.
-            Request::SetFullscreen { .. } => self.fullscreen = Some(true),
-            Request::UnsetFullscreen => self.fullscreen = Some(false),
+            Request::SetFullscreen { .. } => Self::Fullscreen(true),
+            Request::UnsetFullscreen => Self::Fullscreen(false),
             // Windows have no floating state for `unset_maximized` to go
             // back to, and nothing animates towards `set_rectangle`.
-            _ => return false,
+            _ => return None,
+        })
+    }
+
+    /// Actions of the same kind on one window replace each other.
+    fn same_kind(self, other: Self) -> bool {
+        use TaskbarAction::{Activate, Minimize, Unminimize};
+
+        let focus = |action| matches!(action, Activate | Minimize | Unminimize);
+        std::mem::discriminant(&self) == std::mem::discriminant(&other)
+            || (focus(self) && focus(other))
+    }
+}
+
+/// Taskbar requests in the order they came, carried out in that order.
+#[derive(Debug, Default)]
+struct RequestQueue(VecDeque<(WindowId, TaskbarAction)>);
+
+impl RequestQueue {
+    /// A request replaces the window's last queued one if both are of the
+    /// same kind, and goes to the end: of a burst of activate and minimize
+    /// only the last matters, and it still comes after the requests for
+    /// other windows it followed, so activating X and then Y ends on Y.
+    /// Requests of different kinds for one window keep their order.
+    fn push(&mut self, id: WindowId, action: TaskbarAction) {
+        let last = self.0.iter().rposition(|&(window, _)| window == id);
+        if let Some(index) = last.filter(|&index| self.0[index].1.same_kind(action)) {
+            self.0.remove(index);
         }
-        true
+        if self.0.len() == MAX_QUEUED_REQUESTS {
+            self.0.pop_front();
+        }
+        self.0.push_back((id, action));
+    }
+
+    fn remove_window(&mut self, id: WindowId) {
+        self.0.retain(|&(window, _)| window != id);
     }
 }
 
@@ -193,7 +224,7 @@ impl State {
     }
 
     pub fn withdraw_from_taskbars(&mut self, id: WindowId) {
-        self.wlr_foreign_toplevel.pending.remove(&id);
+        self.wlr_foreign_toplevel.queue.remove_window(id);
         self.wlr_foreign_toplevel.entries.retain(|entry| {
             if entry.window == id {
                 entry.handle.closed();
@@ -307,38 +338,24 @@ impl State {
         if self.is_locked() || self.end_session.is_modal() {
             return;
         }
-        let pending = &mut self.wlr_foreign_toplevel.pending;
-        let window = pending.entry(id).or_default();
-        if !window.add(request) && *window == Pending::default() {
-            pending.remove(&id);
+        if let Some(action) = TaskbarAction::from_request(request) {
+            self.wlr_foreign_toplevel.queue.push(id, action);
         }
     }
 
-    /// Carries out the queued taskbar requests of every window that has not
-    /// changed for one in the last [`REQUEST_INTERVAL`]; the others wait for
-    /// a timer. Run after each dispatch.
+    /// Carries out the queued taskbar requests in order, up to the first
+    /// for a window that changed for one in the last [`REQUEST_INTERVAL`];
+    /// the rest wait for a timer. Run after each dispatch.
     pub fn carry_out_taskbar_requests(&mut self) {
-        let taskbars = &mut self.wlr_foreign_toplevel;
-        if taskbars.pending.is_empty() {
-            return;
-        }
         let now = Instant::now();
-        let mut next_due: Option<Instant> = None;
-        let mut ready = Vec::new();
-        taskbars.pending.retain(|&id, pending| {
-            if let Some(due) = taskbars.throttle.due(id, now) {
-                next_due = Some(next_due.map_or(due, |next| next.min(due)));
-                return true;
+        while let Some(&(id, action)) = self.wlr_foreign_toplevel.queue.0.front() {
+            if let Some(due) = self.wlr_foreign_toplevel.throttle.due(id, now) {
+                self.wake_for_taskbar_requests(due);
+                return;
             }
-            ready.push((id, std::mem::take(pending)));
-            false
-        });
-        for (id, pending) in ready {
+            self.wlr_foreign_toplevel.queue.0.pop_front();
             self.wlr_foreign_toplevel.throttle.changed(id, now);
-            self.carry_out_taskbar_request(id, pending);
-        }
-        if let Some(due) = next_due {
-            self.wake_for_taskbar_requests(due);
+            self.carry_out_taskbar_request(id, action);
         }
     }
 
@@ -360,7 +377,7 @@ impl State {
         }
     }
 
-    fn carry_out_taskbar_request(&mut self, id: WindowId, pending: Pending) {
+    fn carry_out_taskbar_request(&mut self, id: WindowId, action: TaskbarAction) {
         if self.is_locked() || self.end_session.is_modal() {
             return;
         }
@@ -369,26 +386,21 @@ impl State {
         let Some(window) = self.window(id).filter(|w| w.mapped).cloned() else {
             return;
         };
-        if pending.close {
-            self.close_window(id);
-            return;
-        }
-        if let Some(fullscreen) = pending.fullscreen {
-            self.set_window_fullscreen(&window, fullscreen);
-        }
-        if pending.maximize {
-            self.set_layout(id, Layout::Fullscreen);
-        }
-        match pending.focus {
-            Some(FocusRequest::Activate) => {
+        match action {
+            TaskbarAction::Close => self.close_window(id),
+            TaskbarAction::Fullscreen(fullscreen) => {
+                self.set_window_fullscreen(&window, fullscreen);
+            }
+            TaskbarAction::Maximize => self.set_layout(id, Layout::Fullscreen),
+            TaskbarAction::Activate => {
                 info!(window = id.0, "window activated by a taskbar");
                 // Windows get no keyboard while the overview is open.
                 self.close_overview();
                 self.focus_window(id);
             }
-            Some(FocusRequest::Minimize) => self.minimize_window(id),
-            Some(FocusRequest::Unminimize) if window.minimized => self.focus_window(id),
-            _ => {}
+            TaskbarAction::Minimize => self.minimize_window(id),
+            TaskbarAction::Unminimize if window.minimized => self.focus_window(id),
+            TaskbarAction::Unminimize => {}
         }
     }
 
@@ -553,36 +565,77 @@ mod tests {
         assert_eq!(toplevel_states(None, true, false, false), [Fullscreen]);
     }
 
-    #[test]
-    fn only_the_last_focus_request_counts() {
-        use zwlr_foreign_toplevel_handle_v1::Request;
-
-        let mut pending = Pending::default();
-        for _ in 0..10_000 {
-            assert!(pending.add(Request::SetMinimized));
-            assert!(pending.add(Request::UnsetMinimized));
+    fn queued(requests: &[(u64, TaskbarAction)]) -> Vec<(WindowId, TaskbarAction)> {
+        let mut queue = RequestQueue::default();
+        for &(id, action) in requests {
+            queue.push(WindowId(id), action);
         }
-        assert!(pending.add(Request::SetFullscreen { output: None }));
-        assert!(pending.add(Request::UnsetFullscreen));
+        queue.0.into()
+    }
+
+    #[test]
+    fn only_the_last_focus_request_of_a_burst_counts() {
+        use TaskbarAction::{Activate, Minimize, Unminimize};
+
+        let burst: Vec<_> = (0..10_000)
+            .flat_map(|_| [(1, Minimize), (1, Activate)])
+            .chain([(1, Unminimize)])
+            .collect();
+        assert_eq!(queued(&burst), [(WindowId(1), Unminimize)]);
+    }
+
+    #[test]
+    fn activating_two_windows_ends_on_the_second() {
+        use TaskbarAction::Activate;
+
         assert_eq!(
-            pending,
-            Pending {
-                focus: Some(FocusRequest::Unminimize),
-                fullscreen: Some(false),
-                ..Pending::default()
-            }
+            queued(&[(1, Activate), (2, Activate)]),
+            [(WindowId(1), Activate), (WindowId(2), Activate)]
         );
-        assert!(pending.add(Request::SetMinimized));
-        assert_eq!(pending.focus, Some(FocusRequest::Minimize));
+        let flood: Vec<_> = (0..1000)
+            .flat_map(|_| [(1, Activate), (2, Activate)])
+            .collect();
+        assert_eq!(
+            queued(&flood),
+            [(WindowId(1), Activate), (WindowId(2), Activate)]
+        );
+    }
+
+    #[test]
+    fn requests_of_different_kinds_keep_their_order() {
+        use TaskbarAction::{Fullscreen, Minimize};
+
+        assert_eq!(
+            queued(&[(1, Minimize), (1, Fullscreen(true))]),
+            [(WindowId(1), Minimize), (WindowId(1), Fullscreen(true))]
+        );
+        assert_eq!(
+            queued(&[(1, Minimize), (1, Fullscreen(true)), (1, Minimize)]),
+            [
+                (WindowId(1), Minimize),
+                (WindowId(1), Fullscreen(true)),
+                (WindowId(1), Minimize)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_flood_keeps_only_the_latest_requests() {
+        use TaskbarAction::{Fullscreen, Minimize};
+
+        let flood: Vec<_> = (0..10_000)
+            .flat_map(|_| [(1, Minimize), (1, Fullscreen(true))])
+            .collect();
+        let queue = queued(&flood);
+        assert_eq!(queue.len(), MAX_QUEUED_REQUESTS);
+        assert_eq!(queue.last(), Some(&(WindowId(1), Fullscreen(true))));
     }
 
     #[test]
     fn requests_that_change_nothing_are_not_queued() {
         use zwlr_foreign_toplevel_handle_v1::Request;
 
-        let mut pending = Pending::default();
-        assert!(!pending.add(Request::UnsetMaximized));
-        assert_eq!(pending, Pending::default());
+        assert_eq!(TaskbarAction::from_request(Request::UnsetMaximized), None);
     }
 
     #[test]
