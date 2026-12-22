@@ -278,7 +278,15 @@ impl State {
         let dh = display.handle();
 
         let compositor_state = CompositorState::new::<Self>(&dh);
-        let xdg_shell_state = XdgShellState::new::<Self>(&dh);
+        // Maximize requests are ignored and there is no window menu, so
+        // toolkits that honour this leave those buttons out.
+        let xdg_shell_state = XdgShellState::new_with_capabilities::<Self>(
+            &dh,
+            [
+                xdg_toplevel::WmCapabilities::Fullscreen,
+                xdg_toplevel::WmCapabilities::Minimize,
+            ],
+        );
         let xdg_decoration_state = XdgDecorationState::new::<Self>(&dh);
         let xdg_dialog_state = XdgDialogState::new::<Self>(&dh);
         // A layer surface can take the keyboard and cover the screen, so
@@ -548,7 +556,7 @@ impl State {
     }
 
     /// Sends the configure for a window's current layout, or for covering
-    /// its output while it is full screen, and, if mapped, moves it in the
+    /// its output while it is full screen, and, if on screen, moves it in the
     /// space without changing the stacking order.
     pub fn apply_layout(&mut self, id: WindowId) {
         let Some(window) = self.window(id) else {
@@ -573,7 +581,7 @@ impl State {
             geometry
         };
 
-        if window.mapped {
+        if window.on_screen() {
             // Keeping the stacking order, or re-laying out an output, as when
             // a notification closes, would bring the newest window to the
             // front.
@@ -613,19 +621,12 @@ impl State {
         }
     }
 
-    /// Focuses a window because the user or a new window asked for it,
-    /// recording it as most recently used.
-    pub fn focus_window(&mut self, id: WindowId) {
-        self.focus.promote(id);
-        self.sync_focus();
-    }
-
     /// Makes the compositor's visible and keyboard focus match
     /// `self.focus.current()`: raises and activates that window and gives it
     /// keyboard focus unless a layer surface holds it or the overview is
-    /// open.
+    /// open. While every window is minimized, no window gets it.
     pub fn sync_focus(&mut self) {
-        let mut current = self.focus.current();
+        let mut current = self.focused_window();
         // A window waiting on a modal dialog passes the focus to the dialog.
         if !self.focus.is_switching()
             && let Some(modal) = current.and_then(|id| self.modal_dialog_of(id))
@@ -636,7 +637,7 @@ impl State {
         let current_window = current.and_then(|id| self.window(id)).cloned();
 
         match &current_window {
-            Some(window) if window.mapped => {
+            Some(window) if window.on_screen() => {
                 // A dialog comes forward with the windows it belongs to.
                 for ancestor in self.ancestors_of(window.id).into_iter().rev() {
                     self.raise_group_of(ancestor);
