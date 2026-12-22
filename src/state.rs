@@ -76,7 +76,7 @@ use crate::{
     fade::Fade,
     focus::{FocusHistory, WindowId},
     group::Groups,
-    handlers::{IdleNotifyState, OutputPowerState, ScreenLock},
+    handlers::{IdleNotifyState, OutputPowerState, ScreenLock, VirtualKeyboards, VirtualPointers},
     headless::HeadlessData,
     keyboard::Bindings,
     keymap,
@@ -211,6 +211,8 @@ pub struct State {
     /// client cannot undo that by asking again.
     pub shortcuts_revoked: Vec<WlSurface>,
     pub output_power: OutputPowerState,
+    pub virtual_keyboards: VirtualKeyboards,
+    pub virtual_pointers: VirtualPointers,
     pub seat_state: SeatState<State>,
     pub data_device_state: DataDeviceState,
     pub primary_selection_state: PrimarySelectionState,
@@ -336,6 +338,8 @@ impl State {
             SecurityContextState::new::<Self, _>(&dh, crate::security::is_privileged);
         let keyboard_shortcuts_inhibit_state = KeyboardShortcutsInhibitState::new::<Self>(&dh);
         let output_power = OutputPowerState::new(&dh);
+        let virtual_keyboards = VirtualKeyboards::new(&dh);
+        let virtual_pointers = VirtualPointers::new(&dh);
         let data_device_state = DataDeviceState::new::<Self>(&dh);
         let primary_selection_state = PrimarySelectionState::new::<Self>(&dh);
         // Any client with these reads the clipboard at any time, so
@@ -397,6 +401,8 @@ impl State {
             keyboard_shortcuts_inhibit_state,
             shortcuts_revoked: Vec::new(),
             output_power,
+            virtual_keyboards,
+            virtual_pointers,
             seat_state,
             data_device_state,
             primary_selection_state,
