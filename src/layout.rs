@@ -3,7 +3,7 @@
 //! Pure logic with no Smithay types, so it can be unit tested in isolation.
 
 /// An integer rectangle in logical coordinates.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct Rect {
     pub x: i32,
     pub y: i32,
@@ -23,7 +23,8 @@ impl Rect {
 }
 
 /// Where a managed window sits on its output.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Layout {
     Fullscreen,
     Left,

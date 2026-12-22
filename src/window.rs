@@ -10,9 +10,13 @@ use smithay::{
     wayland::foreign_toplevel_list::ForeignToplevelHandle,
 };
 
+use serde::Serialize;
+
 use crate::{
     focus::WindowId,
     layout::{Layout, Rect},
+    state::State,
+    switcher::app_id_and_title,
 };
 
 #[derive(Debug, Clone)]
@@ -96,6 +100,45 @@ impl ManagedWindow {
         });
         if toplevel.is_initial_configure_sent() {
             toplevel.send_pending_configure();
+        }
+    }
+}
+
+/// A window in `rustwmctl test state`.
+#[derive(Serialize)]
+pub struct WindowState {
+    id: u64,
+    app_id: String,
+    title: String,
+    mapped: bool,
+    layout: Option<Layout>,
+    fullscreen: bool,
+    /// Where the window is in the space; `None` while it is not in it.
+    geometry: Option<Rect>,
+    output: String,
+    group: Option<u64>,
+}
+
+impl State {
+    pub fn window_state(&self, window: &ManagedWindow) -> WindowState {
+        let (app_id, title) = window
+            .wl_surface()
+            .map(app_id_and_title)
+            .unwrap_or_default();
+        let geometry = self
+            .space
+            .element_geometry(&window.window)
+            .map(|geo| Rect::new(geo.loc.x, geo.loc.y, geo.size.w, geo.size.h));
+        WindowState {
+            id: window.id.0,
+            app_id,
+            title,
+            mapped: window.mapped,
+            layout: window.layout,
+            fullscreen: window.fullscreen,
+            geometry,
+            output: window.output.name(),
+            group: self.groups.group_of(window.id).map(|group| group.raw()),
         }
     }
 }

@@ -120,14 +120,14 @@ impl SystemAction {
 }
 
 /// The actions to offer. Log Out always; the others when logind says it
-/// can do them. Nested, only Log Out, which closes the nested rustwm: the
-/// others would act on the host.
-pub fn offered(availability: Availability, nested: bool) -> Vec<SystemAction> {
+/// can do them. Hosted (nested or headless), only Log Out, which closes
+/// rustwm: the others would act on the host.
+pub fn offered(availability: Availability, hosted: bool) -> Vec<SystemAction> {
     SystemAction::ALL
         .into_iter()
         .filter(|action| match action {
             SystemAction::LogOut => true,
-            _ if nested => false,
+            _ if hosted => false,
             SystemAction::Suspend => availability.allows(PowerAction::Suspend),
             SystemAction::Restart => availability.allows(PowerAction::Reboot),
             SystemAction::PowerOff => availability.allows(PowerAction::PowerOff),

@@ -66,8 +66,8 @@ pub fn is_on_path(command: &str) -> bool {
 /// (where PAM unlocked the keyring) and sets `RUSTWM_SHARED_BUS=1`. Then the
 /// shared bus and the systemd user manager get our environment too. Without
 /// that marker the shared bus is left alone: changing its activation
-/// environment would send GNOME's apps here instead. A nested compositor
-/// never touches it.
+/// environment would send GNOME's apps here instead. A hosted (nested or
+/// headless) compositor never touches it.
 ///
 /// `x_display` is xwayland-satellite's display, exported as `DISPLAY` when
 /// it runs, together with [`JAVA_NONREPARENTING`].
@@ -78,11 +78,11 @@ pub fn is_on_path(command: &str) -> bool {
 pub fn export_to_dbus(
     wayland_display: &OsStr,
     x_display: Option<&str>,
-    nested: bool,
+    hosted: bool,
 ) -> SessionExport {
     let mut export = SessionExport::default();
     let on_shared_bus = on_shared_bus();
-    if !bus_is_ours(nested) {
+    if !bus_is_ours(hosted) {
         warn!(
             "running on the shared D-Bus session bus; single-instance apps that are \
              already running in another session will open their windows there. \
@@ -174,8 +174,8 @@ fn on_shared_bus() -> bool {
 /// Whether rustwm may put session services on its D-Bus session bus: a
 /// private bus is always ours, the shared one only when `rustwm-session`
 /// found no other graphical session on it.
-pub fn bus_is_ours(nested: bool) -> bool {
-    let shared_bus_ok = !nested && env::var_os("RUSTWM_SHARED_BUS").is_some_and(|v| v == "1");
+pub fn bus_is_ours(hosted: bool) -> bool {
+    let shared_bus_ok = !hosted && env::var_os("RUSTWM_SHARED_BUS").is_some_and(|v| v == "1");
     !on_shared_bus() || shared_bus_ok
 }
 

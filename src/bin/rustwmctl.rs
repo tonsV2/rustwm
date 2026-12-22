@@ -1,6 +1,6 @@
 //! `rustwmctl night-light toggle|status`: asks the running rustwm over its
 //! control socket and prints the reply. The panel's night light module
-//! runs it.
+//! runs it. `rustwmctl test ...` drives a headless rustwm from tests.
 //!
 //! A program of its own rather than arguments to `rustwm`, so a bar config
 //! that is newer than the installed compositor fails with "command not
@@ -19,8 +19,8 @@ use rustwm::ipc;
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
     let request = args.join(" ");
-    if !ipc::is_request(&request) {
-        bail!(ipc::USAGE);
+    if let Err(err) = ipc::Request::parse(&request) {
+        bail!("{err}\n{}", ipc::USAGE);
     }
     let display = env::var("WAYLAND_DISPLAY")
         .context("WAYLAND_DISPLAY is not set; run this inside rustwm")?;
