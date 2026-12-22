@@ -9,7 +9,7 @@ use smithay::{
     },
     desktop::layer_map_for_output,
     input::{
-        keyboard::{FilterResult, Keysym},
+        keyboard::{FilterResult, Keycode, Keysym},
         pointer::{AxisFrame, ButtonEvent, MotionEvent, RelativeMotionEvent},
     },
     reexports::calloop::timer::{TimeoutAction, Timer},
@@ -31,64 +31,127 @@ use tracing::{info, warn};
 
 impl State {
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
-        let mut swallow_key = false;
-        if !matches!(
-            event,
-            InputEvent::DeviceAdded { .. } | InputEvent::DeviceRemoved { .. }
-        ) {
-            // The user is here: the idle timers restart, the monitor wakes and
-            // a dark screen lights up. A key's release says nothing new, so it
-            // does not light the screen: after Super+l the lock stays dark
-            // until the next press.
-            self.idle_activity();
-            let woke = self.any_output_off();
-            self.power_on_outputs();
-            // A click that turns a dark screen on was aimed at nothing the
-            // user could see, such as a button of the panel waiting for
-            // windows to close, so it goes nowhere. Its release is dropped
-            // too.
-            if woke
-                && let InputEvent::PointerButton { event } = &event
-                && event.state() == ButtonState::Pressed
-            {
-                self.suppressed_buttons.insert(event.button_code());
-                self.wake_screen();
-                return;
+        let activity = match &event {
+            InputEvent::DeviceAdded { .. } | InputEvent::DeviceRemoved { .. } => None,
+            InputEvent::Keyboard { event } => Some(Activity::Key(event.state())),
+            InputEvent::PointerButton { event } if event.state() == ButtonState::Pressed => {
+                Some(Activity::ButtonPress(event.button_code()))
             }
-            let release = matches!(&event, InputEvent::Keyboard { event } if event.state() == KeyState::Released);
-            if !release {
-                self.wake_screen();
-            }
-            // Likewise a key that wakes a dark screen while windows are
-            // being closed: Space or Return could answer a save prompt the
-            // user cannot see and let the action go ahead. Only this very
-            // event is swallowed; a pointer motion that wakes the screen
-            // must not cost the next key press.
-            let key_press = matches!(&event, InputEvent::Keyboard { event } if event.state() == KeyState::Pressed);
-            swallow_key = woke && key_press && self.end_session.machine.waiting_for_windows();
+            _ => Some(Activity::Other),
+        };
+        let delivery = match activity {
+            Some(activity) => self.user_activity(activity),
+            None => Delivery::Normal,
+        };
+        if delivery == Delivery::Drop {
+            return;
         }
         match event {
-            InputEvent::Keyboard { event } => self.on_keyboard::<I>(event, swallow_key),
+            InputEvent::Keyboard { event } => self.handle_key(
+                event.key_code(),
+                event.state(),
+                Event::time_msec(&event),
+                delivery == Delivery::SwallowKey,
+            ),
             InputEvent::PointerMotion { event } => self.on_pointer_motion::<I>(event),
             InputEvent::PointerMotionAbsolute { event } => {
                 self.on_pointer_motion_absolute::<I>(event)
             }
-            InputEvent::PointerButton { event } => self.on_pointer_button::<I>(event),
-            InputEvent::PointerAxis { event } => self.on_pointer_axis::<I>(event),
+            InputEvent::PointerButton { event } => {
+                self.handle_pointer_button(event.button_code(), event.state(), event.time_msec())
+            }
+            InputEvent::PointerAxis { event } => {
+                self.handle_pointer_axis(AxisInput::from_event::<I>(&event))
+            }
             _ => {}
         }
     }
 
+    /// Input from the control socket (`rustwmctl test key`), handled as if
+    /// a keyboard had sent it. `keycode` is the xkb keycode.
+    pub fn inject_key(&mut self, keycode: Keycode, state: KeyState) {
+        let delivery = self.user_activity(Activity::Key(state));
+        let time = self.input_time();
+        self.handle_key(keycode, state, time, delivery == Delivery::SwallowKey);
+    }
+
+    /// Moves the pointer to `pos`, as if a mouse had moved it there.
+    pub fn inject_pointer_motion(&mut self, pos: Point<f64, Logical>) {
+        self.user_activity(Activity::Other);
+        let time = self.input_time();
+        self.move_pointer(pos, None, time);
+    }
+
+    pub fn inject_pointer_button(&mut self, button: u32, state: ButtonState) {
+        let activity = match state {
+            ButtonState::Pressed => Activity::ButtonPress(button),
+            ButtonState::Released => Activity::Other,
+        };
+        if self.user_activity(activity) == Delivery::Drop {
+            return;
+        }
+        let time = self.input_time();
+        self.handle_pointer_button(button, state, time);
+    }
+
+    /// Scrolls a mouse wheel by `dy` logical pixels, 15 to a notch.
+    pub fn inject_scroll(&mut self, dy: f64) {
+        self.user_activity(Activity::Other);
+        let input = AxisInput {
+            source: AxisSource::Wheel,
+            time: self.input_time(),
+            amount: [None, None],
+            v120: [None, Some(dy * 120.0 / 15.0)],
+        };
+        self.handle_pointer_axis(input);
+    }
+
+    fn input_time(&self) -> u32 {
+        self.start_time.elapsed().as_millis() as u32
+    }
+
+    /// The user is here: the idle timers restart, the monitor wakes and a
+    /// dark screen lights up. Runs before every input event, real or
+    /// injected, and says what becomes of the event.
+    fn user_activity(&mut self, activity: Activity) -> Delivery {
+        self.idle_activity();
+        let woke = self.any_output_off();
+        self.power_on_outputs();
+        // A click that turns a dark screen on was aimed at nothing the user
+        // could see, such as a button of the panel waiting for windows to
+        // close, so it goes nowhere. Its release is dropped too.
+        if woke && let Activity::ButtonPress(button) = activity {
+            self.suppressed_buttons.insert(button);
+            self.wake_screen();
+            return Delivery::Drop;
+        }
+        // A key's release says nothing new, so it does not light the
+        // screen: after Super+l the lock stays dark until the next press.
+        if activity != Activity::Key(KeyState::Released) {
+            self.wake_screen();
+        }
+        // Likewise a key that wakes a dark screen while windows are being
+        // closed: Space or Return could answer a save prompt the user
+        // cannot see and let the action go ahead. Only this very event is
+        // swallowed; a pointer motion that wakes the screen must not cost
+        // the next key press.
+        if woke
+            && activity == Activity::Key(KeyState::Pressed)
+            && self.end_session.machine.waiting_for_windows()
+        {
+            return Delivery::SwallowKey;
+        }
+        Delivery::Normal
+    }
+
     /// Handles a key; `swallow` drops a press, and later its release, from
     /// the bindings and the windows alike.
-    fn on_keyboard<I: InputBackend>(&mut self, event: I::KeyboardKeyEvent, swallow: bool) {
+    fn handle_key(&mut self, keycode: Keycode, key_state: KeyState, time: u32, swallow: bool) {
         let Some(keyboard) = self.seat.get_keyboard() else {
             return;
         };
-        let keycode = event.key_code();
-        let pressed = event.state() == KeyState::Pressed;
+        let pressed = key_state == KeyState::Pressed;
         let serial = SERIAL_COUNTER.next_serial();
-        let time = Event::time_msec(&event);
 
         // Any other key, or releasing the held one, stops a repeating key.
         if pressed
@@ -106,7 +169,7 @@ impl State {
         keyboard.input::<(), _>(
             self,
             keycode,
-            event.state(),
+            key_state,
             serial,
             time,
             |state, mods, handle| {
@@ -434,13 +497,11 @@ impl State {
         self.update_pointer_constraint();
     }
 
-    fn on_pointer_button<I: InputBackend>(&mut self, event: I::PointerButtonEvent) {
+    fn handle_pointer_button(&mut self, button: u32, state: ButtonState, time: u32) {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
         let serial = SERIAL_COUNTER.next_serial();
-        let state = event.state();
-        let button = event.button_code();
 
         if state == ButtonState::Released && self.suppressed_buttons.remove(&button) {
             return;
@@ -474,26 +535,24 @@ impl State {
                 button,
                 state,
                 serial,
-                time: event.time_msec(),
+                time,
             },
         );
         pointer.frame(self);
     }
 
-    fn on_pointer_axis<I: InputBackend>(&mut self, event: I::PointerAxisEvent) {
-        let source = event.source();
-        let mut frame = AxisFrame::new(event.time_msec()).source(source);
+    fn handle_pointer_axis(&mut self, input: AxisInput) {
+        let source = input.source;
+        let mut frame = AxisFrame::new(input.time).source(source);
         // How far the switcher scrolls along each axis, down and right
         // being forwards.
         let mut scrolled = [0.0; 2];
 
         for (i, axis) in [Axis::Horizontal, Axis::Vertical].into_iter().enumerate() {
-            let discrete = event.amount_v120(axis);
+            let discrete = input.v120[i];
             // Wheels report only discrete steps; 15 logical pixels per
             // notch matches what other compositors send.
-            let amount = event
-                .amount(axis)
-                .unwrap_or_else(|| discrete.unwrap_or(0.0) * 15.0 / 120.0);
+            let amount = input.amount[i].unwrap_or_else(|| discrete.unwrap_or(0.0) * 15.0 / 120.0);
             // A wheel's amount is in degrees, and a notch is 10, 15 or 20
             // of them depending on the mouse, so the switcher counts
             // notches instead: one window each.
@@ -509,7 +568,7 @@ impl State {
                     frame = frame.v120(axis, discrete as i32);
                 }
             }
-            if source == AxisSource::Finger && event.amount(axis) == Some(0.0) {
+            if source == AxisSource::Finger && input.amount[i] == Some(0.0) {
                 frame = frame.stop(axis);
             }
         }
@@ -554,6 +613,46 @@ impl State {
             .iter()
             .find(|w| &w.window == element)
             .map(|w| w.id)
+    }
+}
+
+/// What an input event says about the user, for [`State::user_activity`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Activity {
+    Key(KeyState),
+    ButtonPress(u32),
+    Other,
+}
+
+/// What becomes of an input event after [`State::user_activity`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Delivery {
+    Normal,
+    /// The key press is kept from the bindings and the windows.
+    SwallowKey,
+    /// The event goes nowhere.
+    Drop,
+}
+
+/// One scroll event, horizontal axis first, as plain values.
+struct AxisInput {
+    source: AxisSource,
+    time: u32,
+    /// The distance in logical pixels, when the device reports one.
+    amount: [Option<f64>; 2],
+    /// Wheel notches in 120ths.
+    v120: [Option<f64>; 2],
+}
+
+impl AxisInput {
+    fn from_event<I: InputBackend>(event: &I::PointerAxisEvent) -> Self {
+        let axes = [Axis::Horizontal, Axis::Vertical];
+        Self {
+            source: event.source(),
+            time: event.time_msec(),
+            amount: axes.map(|axis| event.amount(axis)),
+            v120: axes.map(|axis| event.amount_v120(axis)),
+        }
     }
 }
 

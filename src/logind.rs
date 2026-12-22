@@ -211,14 +211,14 @@ const NESTED: &str = "Not available in a nested session.";
 
 pub struct Logind {
     sender: Sender<Reply>,
-    /// Nested, logind is the host's: it is never asked anything, whatever
-    /// path a request comes from, so a nested rustwm cannot suspend,
+    /// Nested or headless, logind is the host's: it is never asked anything,
+    /// whatever path a request comes from, so a hosted rustwm cannot suspend,
     /// restart or power off the machine it runs on.
-    nested: bool,
+    hosted: bool,
 }
 
 impl Logind {
-    pub fn new(loop_handle: &LoopHandle<'static, State>, nested: bool) -> anyhow::Result<Self> {
+    pub fn new(loop_handle: &LoopHandle<'static, State>, hosted: bool) -> anyhow::Result<Self> {
         let (sender, receiver) = channel::channel();
         loop_handle
             .insert_source(receiver, |event, _, state| {
@@ -227,13 +227,13 @@ impl Logind {
                 }
             })
             .map_err(|err| anyhow::anyhow!("failed to listen for logind replies: {err}"))?;
-        Ok(Self { sender, nested })
+        Ok(Self { sender, hosted })
     }
 
     /// Sends `request` to logind on a thread of its own; the reply comes
     /// back through [`State::logind_reply`].
     pub fn request(&self, request: Request) {
-        if let Some(refusal) = refusal(request, self.nested) {
+        if let Some(refusal) = refusal(request, self.hosted) {
             warn!(?request, "logind is not asked in a nested session");
             let _ = self.sender.send(refusal);
             return;
@@ -255,8 +255,8 @@ impl Logind {
 
 /// The reply to `request` without asking logind, in a nested session;
 /// `None` when logind may be asked.
-fn refusal(request: Request, nested: bool) -> Option<Reply> {
-    nested.then(|| failure(request, NESTED.to_string()))
+fn refusal(request: Request, hosted: bool) -> Option<Reply> {
+    hosted.then(|| failure(request, NESTED.to_string()))
 }
 
 /// Asks logind for `request`. Blocks while busctl runs.

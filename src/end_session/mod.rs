@@ -90,9 +90,9 @@ struct Drawn {
 
 pub struct EndSession {
     pub machine: Machine,
-    /// Nested, Suspend, Restart and Power Off would act on the host, so
+    /// Nested or headless, Suspend, Restart and Power Off would act on the host, so
     /// only Log Out is offered.
-    nested: bool,
+    hosted: bool,
     /// What logind last said it can do.
     pub availability: Availability,
     /// Keeps the availability questions and answers in order.
@@ -121,10 +121,10 @@ pub struct EndSession {
 }
 
 impl EndSession {
-    pub fn new(nested: bool) -> Self {
+    pub fn new(hosted: bool) -> Self {
         Self {
             machine: Machine::default(),
-            nested,
+            hosted,
             availability: Availability::default(),
             availability_queries: AvailabilityQueries::default(),
             ticket: 0,
@@ -224,7 +224,7 @@ impl State {
     /// time the overview opens, so a change such as a new policy shows up
     /// in the search.
     pub fn refresh_system_actions(&mut self) {
-        if self.end_session.nested {
+        if self.end_session.hosted {
             return;
         }
         if let Some(seq) = self.end_session.availability_queries.ask(Instant::now()) {
@@ -234,7 +234,7 @@ impl State {
 
     /// The actions the overview's search can find.
     pub fn offered_system_actions(&self) -> Vec<SystemAction> {
-        system::offered(self.end_session.availability, self.end_session.nested)
+        system::offered(self.end_session.availability, self.end_session.hosted)
     }
 
     /// Runs `action`, picked in the overview: Suspend at once, the others
@@ -404,7 +404,7 @@ impl State {
                 let Some(power) = action.power() else {
                     return self.run_step(Step::CloseWindows(action));
                 };
-                if self.end_session.nested {
+                if self.end_session.hosted {
                     return self.refuse_nested(action);
                 }
                 // The countdown stops while logind is asked.
@@ -427,7 +427,7 @@ impl State {
                         self.end_session.machine.acting(action);
                         self.loop_signal.stop();
                     }
-                    Some(_) if self.end_session.nested => self.refuse_nested(action),
+                    Some(_) if self.end_session.hosted => self.refuse_nested(action),
                     Some(power) => {
                         info!(?action, "asking logind");
                         self.end_session.machine.acting(action);

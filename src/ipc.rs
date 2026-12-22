@@ -11,17 +11,188 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Turn the night light off or on until morning, as Super+n does.
-pub const NIGHT_LIGHT_TOGGLE: &str = "night-light toggle";
-/// What the night light is doing, as JSON for Waybar.
-pub const NIGHT_LIGHT_STATUS: &str = "night-light status";
-pub const USAGE: &str = "usage: rustwmctl night-light toggle|status";
+pub const USAGE: &str = "usage: rustwmctl night-light toggle|status | test key <key> [press|release|tap] | test pointer <x> <y> | test button left|right|middle [press|release|click] | test scroll <dy> | test state";
 /// Replies that start with this are errors.
 pub const ERROR_PREFIX: &str = "error: ";
 
-/// The requests the compositor understands.
-pub fn is_request(text: &str) -> bool {
-    text == NIGHT_LIGHT_TOGGLE || text == NIGHT_LIGHT_STATUS
+/// The requests the compositor understands, one per line.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Request {
+    /// Turn the night light off or on until morning, as Super+n does.
+    NightLightToggle,
+    /// What the night light is doing, as JSON for Waybar.
+    NightLightStatus,
+    /// Scripted input and state for tests, on the headless backend only.
+    Test(TestRequest),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TestRequest {
+    /// `code` is an evdev key code.
+    Key { code: u32, action: Press },
+    /// An absolute position in logical coordinates.
+    Pointer { x: f64, y: f64 },
+    /// `button` is an evdev button code.
+    Button { button: u32, action: Press },
+    /// Vertical wheel scroll in logical pixels, 15 to a notch.
+    Scroll { dy: f64 },
+    /// The compositor's state as one line of JSON.
+    State,
+}
+
+/// Pressing a key or button, letting go, or both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Press {
+    Press,
+    Release,
+    Tap,
+}
+
+impl Request {
+    /// Parses one request line; the error says what is wrong with it.
+    pub fn parse(text: &str) -> Result<Request, String> {
+        let words: Vec<&str> = text.split_whitespace().collect();
+        match words.as_slice() {
+            ["night-light", "toggle"] => Ok(Request::NightLightToggle),
+            ["night-light", "status"] => Ok(Request::NightLightStatus),
+            ["test", rest @ ..] => parse_test(rest).map(Request::Test),
+            _ => Err(format!("unknown command {text:?}")),
+        }
+    }
+}
+
+fn parse_test(words: &[&str]) -> Result<TestRequest, String> {
+    match words {
+        ["key", key, action @ ..] => Ok(TestRequest::Key {
+            code: key_code(key).ok_or_else(|| format!("unknown key {key:?}"))?,
+            action: parse_press(action, "tap")?,
+        }),
+        ["pointer", x, y] => Ok(TestRequest::Pointer {
+            x: parse_number(x)?,
+            y: parse_number(y)?,
+        }),
+        ["button", button, action @ ..] => Ok(TestRequest::Button {
+            button: button_code(button).ok_or_else(|| format!("unknown button {button:?}"))?,
+            action: parse_press(action, "click")?,
+        }),
+        ["scroll", dy] => Ok(TestRequest::Scroll {
+            dy: parse_number(dy)?,
+        }),
+        ["state"] => Ok(TestRequest::State),
+        _ => Err(format!("unknown test command {:?}", words.join(" "))),
+    }
+}
+
+/// `press`, `release`, or `both` (`tap` for keys, `click` for buttons),
+/// which is also the default.
+fn parse_press(words: &[&str], both: &str) -> Result<Press, String> {
+    match words {
+        [] => Ok(Press::Tap),
+        ["press"] => Ok(Press::Press),
+        ["release"] => Ok(Press::Release),
+        [word] if *word == both => Ok(Press::Tap),
+        _ => Err(format!(
+            "expected press, release or {both}, not {:?}",
+            words.join(" ")
+        )),
+    }
+}
+
+fn parse_number(text: &str) -> Result<f64, String> {
+    text.parse::<f64>()
+        .ok()
+        .filter(|n| n.is_finite())
+        .ok_or_else(|| format!("{text:?} is not a number"))
+}
+
+/// The evdev code of a key: a name from the table, or else a number. The
+/// names come first, so `1` is the key 1 rather than evdev code 1 (Esc).
+pub fn key_code(name: &str) -> Option<u32> {
+    const LETTERS: [(char, u32); 26] = [
+        ('q', 16),
+        ('w', 17),
+        ('e', 18),
+        ('r', 19),
+        ('t', 20),
+        ('y', 21),
+        ('u', 22),
+        ('i', 23),
+        ('o', 24),
+        ('p', 25),
+        ('a', 30),
+        ('s', 31),
+        ('d', 32),
+        ('f', 33),
+        ('g', 34),
+        ('h', 35),
+        ('j', 36),
+        ('k', 37),
+        ('l', 38),
+        ('z', 44),
+        ('x', 45),
+        ('c', 46),
+        ('v', 47),
+        ('b', 48),
+        ('n', 49),
+        ('m', 50),
+    ];
+    let code = match name {
+        "esc" => 1,
+        "backspace" => 14,
+        "tab" => 15,
+        "enter" => 28,
+        "ctrl" => 29,
+        "shift" => 42,
+        "alt" => 56,
+        "space" => 57,
+        "print" => 99,
+        "home" => 102,
+        "up" => 103,
+        "left" => 105,
+        "right" => 106,
+        "end" => 107,
+        "down" => 108,
+        "delete" => 111,
+        "super" => 125,
+        "f11" => 87,
+        "f12" => 88,
+        _ => {
+            return function_key(name)
+                .or_else(|| single_char_key(name, &LETTERS))
+                .or_else(|| name.parse().ok());
+        }
+    };
+    Some(code)
+}
+
+/// F1 to F10, which are numbered in a row.
+fn function_key(name: &str) -> Option<u32> {
+    let n: u32 = name.strip_prefix('f')?.parse().ok()?;
+    (1..=10).contains(&n).then_some(58 + n)
+}
+
+/// A letter, or a digit on the top row (1 to 9, then 0).
+fn single_char_key(name: &str, letters: &[(char, u32)]) -> Option<u32> {
+    let mut chars = name.chars();
+    let c = chars.next()?;
+    if chars.next().is_some() {
+        return None;
+    }
+    match c {
+        '0' => Some(11),
+        '1'..='9' => Some(c as u32 - '1' as u32 + 2),
+        _ => letters.iter().find(|(l, _)| *l == c).map(|(_, code)| *code),
+    }
+}
+
+/// The evdev code of a mouse button.
+pub fn button_code(name: &str) -> Option<u32> {
+    match name {
+        "left" => Some(0x110),
+        "right" => Some(0x111),
+        "middle" => Some(0x112),
+        _ => None,
+    }
 }
 
 /// The control socket of the rustwm whose Wayland socket is `display`,
@@ -55,10 +226,114 @@ mod tests {
     }
 
     #[test]
-    fn requests() {
-        assert!(is_request("night-light toggle"));
-        assert!(is_request("night-light status"));
-        assert!(!is_request("night-light"));
-        assert!(!is_request(""));
+    fn night_light_requests() {
+        assert_eq!(
+            Request::parse("night-light toggle"),
+            Ok(Request::NightLightToggle)
+        );
+        assert_eq!(
+            Request::parse("night-light status"),
+            Ok(Request::NightLightStatus)
+        );
+        assert!(Request::parse("night-light").is_err());
+        assert!(Request::parse("").is_err());
+    }
+
+    #[test]
+    fn test_requests() {
+        let test = |text| match Request::parse(text) {
+            Ok(Request::Test(request)) => request,
+            other => panic!("{text:?} parsed as {other:?}"),
+        };
+        assert_eq!(
+            test("test key super"),
+            TestRequest::Key {
+                code: 125,
+                action: Press::Tap
+            }
+        );
+        assert_eq!(
+            test("test key 30 press"),
+            TestRequest::Key {
+                code: 30,
+                action: Press::Press
+            }
+        );
+        assert_eq!(
+            test("test key alt release"),
+            TestRequest::Key {
+                code: 56,
+                action: Press::Release
+            }
+        );
+        assert_eq!(
+            test("test pointer 10 20.5"),
+            TestRequest::Pointer { x: 10.0, y: 20.5 }
+        );
+        assert_eq!(
+            test("test button left"),
+            TestRequest::Button {
+                button: 0x110,
+                action: Press::Tap
+            }
+        );
+        assert_eq!(
+            test("test button right click"),
+            TestRequest::Button {
+                button: 0x111,
+                action: Press::Tap
+            }
+        );
+        assert_eq!(test("test scroll -15"), TestRequest::Scroll { dy: -15.0 });
+        assert_eq!(test("test state"), TestRequest::State);
+    }
+
+    #[test]
+    fn bad_test_requests() {
+        for text in [
+            "test",
+            "test key",
+            "test key nokey",
+            "test key a click",
+            "test button left tap",
+            "test button back",
+            "test pointer 1",
+            "test pointer 1 nan",
+            "test scroll",
+            "test state now",
+        ] {
+            assert!(Request::parse(text).is_err(), "{text:?} was accepted");
+        }
+    }
+
+    #[test]
+    fn key_names() {
+        let expected = [
+            ("esc", 1),
+            ("1", 2),
+            ("9", 10),
+            ("0", 11),
+            ("tab", 15),
+            ("q", 16),
+            ("a", 30),
+            ("l", 38),
+            ("z", 44),
+            ("m", 50),
+            ("f1", 59),
+            ("f10", 68),
+            ("f11", 87),
+            ("f12", 88),
+            ("print", 99),
+            ("left", 105),
+            ("super", 125),
+            ("30", 30),
+            ("125", 125),
+        ];
+        for (name, code) in expected {
+            assert_eq!(key_code(name), Some(code), "{name}");
+        }
+        for name in ["f0", "f13", "A", "ab", "", "-1"] {
+            assert_eq!(key_code(name), None, "{name}");
+        }
     }
 }
