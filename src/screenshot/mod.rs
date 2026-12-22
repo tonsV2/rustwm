@@ -27,16 +27,21 @@ use tracing::{info, warn};
 pub use self::clipboard::{PNG_MIME, send_png};
 use crate::{
     capture::{self, Subject},
-    commands,
+    commands::{self, Helpers},
     focus::WindowId,
     state::State,
 };
 
 /// Says that `$SCREENSHOT` was saved and opens it when the notification is
 /// clicked: mako invokes the action called `default` then. `notify-send`
-/// runs until the notification is gone.
-const NOTIFY_SAVED: &str = r#"action="$(notify-send --app-name=rustwm --icon="$SCREENSHOT" --action=default=Open "Screenshot saved" "$(basename "$SCREENSHOT")")" || exit
-if [ "$action" = default ]; then xdg-open "$SCREENSHOT"; fi"#;
+/// runs until the notification is gone, so `timeout` bounds how long the
+/// click is waited for; `--foreground` keeps `notify-send` in the process
+/// group that [`Helpers`] stops. The viewer leaves that group with
+/// `setsid`, so it stays open when rustwm exits.
+const NOTIFY_SAVED: &str = r#"action="$(timeout --foreground 600 notify-send --app-name=rustwm --icon="$SCREENSHOT" --action=default=Open "Screenshot saved" "$(basename "$SCREENSHOT")")" || exit
+if [ "$action" = default ]; then setsid -f xdg-open "$SCREENSHOT"; fi"#;
+
+const NOTIFY_NOT_TAKEN: &str = r#"notify-send --app-name=rustwm "Screenshot not taken" "$REASON""#;
 
 const NOTIFY_NOT_SAVED: &str = r#"notify-send --app-name=rustwm "Screenshot not saved" "It is only in the clipboard; the log says why.""#;
 
@@ -81,6 +86,7 @@ struct Saved {
 /// clipboard ends up with the latest.
 pub struct Screenshots {
     jobs: mpsc::Sender<Job>,
+    notifications: Helpers,
 }
 
 impl Screenshots {
@@ -106,7 +112,10 @@ impl Screenshots {
                 }
             })
             .context("failed to start the screenshot thread")?;
-        Ok(Self { jobs })
+        Ok(Self {
+            jobs,
+            notifications: Helpers::default(),
+        })
     }
 }
 
@@ -147,7 +156,14 @@ impl State {
 
     /// Saves window `id` at its own size, as if nothing covered it.
     pub fn screenshot_window(&mut self, id: WindowId) {
-        let Some(toplevel) = self.window(id).and_then(|w| w.foreign_toplevel.clone()) else {
+        let Some(window) = self.window(id) else {
+            return;
+        };
+        if window.minimized {
+            self.screenshot_not_taken("the window is minimized");
+            return;
+        }
+        let Some(toplevel) = window.foreign_toplevel.clone() else {
             return;
         };
         self.screenshot(Subject::Toplevel(&toplevel));
@@ -158,6 +174,7 @@ impl State {
             Ok(image) => image,
             Err(err) => {
                 warn!(?err, "screenshot failed");
+                self.screenshot_not_taken(&err.to_string());
                 return;
             }
         };
@@ -169,6 +186,15 @@ impl State {
         if self.screenshots.jobs.send(job).is_err() {
             warn!("screenshot failed: its thread is gone");
         }
+    }
+
+    fn screenshot_not_taken(&self, reason: &str) {
+        commands::run_with(
+            NOTIFY_NOT_TAKEN,
+            &self.child_env(),
+            &[("REASON", reason)],
+            || {},
+        );
     }
 
     fn screenshot_saved(&mut self, saved: Saved) {
@@ -183,7 +209,11 @@ impl State {
             Ok(path) => {
                 info!(path = %path.display(), "screenshot saved");
                 let path = path.to_string_lossy();
-                commands::run_with(NOTIFY_SAVED, &child_env, &[("SCREENSHOT", &path)], || {});
+                self.screenshots.notifications.run_with(
+                    NOTIFY_SAVED,
+                    &child_env,
+                    &[("SCREENSHOT", &path)],
+                );
             }
             Err(err) => {
                 warn!(?err, "screenshot not saved");

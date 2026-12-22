@@ -5,8 +5,12 @@
 use std::{
     env,
     ffi::{OsStr, OsString},
+    io,
+    mem::MaybeUninit,
+    os::unix::process::CommandExt,
     path::Path,
     process::Command,
+    ptr,
 };
 
 use tracing::{info, warn};
@@ -41,6 +45,26 @@ impl ChildEnv {
                 .env(JAVA_NONREPARENTING, "1"),
             None => command.env_remove("DISPLAY"),
         };
+        unblock_signals(command);
+    }
+}
+
+/// rustwm blocks SIGTERM, SIGINT and SIGHUP to read them from a file
+/// descriptor (`stop_on_signals` in main.rs), and a child inherits that
+/// mask: Rust's `Command` resets only SIGPIPE. Without this every program
+/// rustwm starts would ignore SIGTERM, from a logout or from `kill`.
+fn unblock_signals(command: &mut Command) {
+    // SAFETY: the closure runs in the child between fork and exec and only
+    // calls sigemptyset and pthread_sigmask, which are async-signal-safe.
+    unsafe {
+        command.pre_exec(|| {
+            let mut empty = MaybeUninit::<libc::sigset_t>::uninit();
+            libc::sigemptyset(empty.as_mut_ptr());
+            match libc::pthread_sigmask(libc::SIG_SETMASK, empty.as_ptr(), ptr::null_mut()) {
+                0 => Ok(()),
+                err => Err(io::Error::from_raw_os_error(err)),
+            }
+        });
     }
 }
 
@@ -277,6 +301,31 @@ mod tests {
         let envs = envs(&command);
         assert!(envs.contains(&("DISPLAY".to_string(), None)));
         assert!(!envs.iter().any(|(k, _)| k == "_JAVA_AWT_WM_NONREPARENTING"));
+    }
+
+    #[test]
+    fn children_get_the_signals_rustwm_blocks() {
+        let blocked_in_child = std::thread::spawn(|| {
+            // SAFETY: changes only this test thread's mask.
+            unsafe {
+                let mut term = MaybeUninit::<libc::sigset_t>::uninit();
+                libc::sigemptyset(term.as_mut_ptr());
+                libc::sigaddset(term.as_mut_ptr(), libc::SIGTERM);
+                libc::pthread_sigmask(libc::SIG_BLOCK, term.as_ptr(), ptr::null_mut());
+            }
+            let env = ChildEnv {
+                wayland_display: "wayland-test".into(),
+                x_display: None,
+            };
+            let mut command = Command::new("grep");
+            command.args(["SigBlk", "/proc/self/status"]);
+            env.apply(&mut command);
+            let output = command.output().unwrap();
+            String::from_utf8(output.stdout).unwrap()
+        })
+        .join()
+        .unwrap();
+        assert_eq!(blocked_in_child.trim(), "SigBlk:\t0000000000000000");
     }
 
     #[test]
