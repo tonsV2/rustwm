@@ -212,6 +212,7 @@ impl State {
             overview: self.overview.state(),
             switching: self.focus.is_switching(),
             locked: self.is_locked(),
+            shortcuts_inhibited: self.can_inhibit_shortcuts() && self.shortcuts_inhibited(),
             pointer: [pointer.x, pointer.y],
         }
     }
@@ -273,6 +274,8 @@ struct TestState {
     overview: OverviewState,
     switching: bool,
     locked: bool,
+    /// Whether rustwm's shortcuts reach the focused window instead.
+    shortcuts_inhibited: bool,
     pointer: [f64; 2],
 }
 

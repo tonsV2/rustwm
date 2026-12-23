@@ -43,6 +43,7 @@ use smithay::{
         foreign_toplevel_list::ForeignToplevelListState,
         fractional_scale::FractionalScaleManagerState,
         idle_inhibit::IdleInhibitManagerState,
+        keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState,
         output::OutputManagerState,
         pointer_constraints::PointerConstraintsState,
         relative_pointer::RelativePointerManagerState,
@@ -203,6 +204,11 @@ pub struct State {
     pub pointer_constraints_state: PointerConstraintsState,
     #[allow(dead_code)]
     pub security_context_state: SecurityContextState,
+    pub keyboard_shortcuts_inhibit_state: KeyboardShortcutsInhibitState,
+    /// Surfaces whose shortcuts inhibitor the user turned off with
+    /// Super+Escape. A new inhibitor from one of them is not turned on, so a
+    /// client cannot undo that by asking again.
+    pub shortcuts_revoked: Vec<WlSurface>,
     pub output_power: OutputPowerState,
     pub seat_state: SeatState<State>,
     pub data_device_state: DataDeviceState,
@@ -325,6 +331,7 @@ impl State {
         // also let it out of the sandbox.
         let security_context_state =
             SecurityContextState::new::<Self, _>(&dh, crate::security::is_privileged);
+        let keyboard_shortcuts_inhibit_state = KeyboardShortcutsInhibitState::new::<Self>(&dh);
         let output_power = OutputPowerState::new(&dh);
         let data_device_state = DataDeviceState::new::<Self>(&dh);
         let primary_selection_state = PrimarySelectionState::new::<Self>(&dh);
@@ -384,6 +391,8 @@ impl State {
             relative_pointer_state,
             pointer_constraints_state,
             security_context_state,
+            keyboard_shortcuts_inhibit_state,
+            shortcuts_revoked: Vec::new(),
             output_power,
             seat_state,
             data_device_state,

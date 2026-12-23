@@ -58,7 +58,7 @@ The log names the socket (`ready; run clients with WAYLAND_DISPLAY=wayland-2`). 
 | `rustwmctl test pointer <x> <y>` | Moves the pointer to a logical position |
 | `rustwmctl test button left\|right\|middle [press\|release\|click]` | A mouse button; `click` is the default |
 | `rustwmctl test scroll <dy>` | Scrolls the wheel vertically, 15 to a notch |
-| `rustwmctl test state` | One line of JSON: `outputs`, `windows` (id, app id, title, minimized, layout, geometry, output, group), `focus`, `keyboard_focus`, `overview`, `switching`, `locked` and `pointer` |
+| `rustwmctl test state` | One line of JSON: `outputs`, `windows` (id, app id, title, minimized, layout, geometry, output, group), `focus`, `keyboard_focus`, `overview`, `switching`, `locked`, `shortcuts_inhibited` and `pointer` |
 
 Input requests answer `ok`. For example:
 
@@ -97,4 +97,4 @@ A second `gnome-keyring-daemon` on the private bus does not help: `--start` find
 
 ## Protocols
 
-xdg-shell (offering full screen and minimize in `wm_capabilities`), wlr-layer-shell, clipboard and primary selection, ext and wlr data control, linux-dmabuf, viewporter, fractional scale, single-pixel buffers, alpha modifier, content type, cursor shape, xdg-decoration (the compositor draws no decorations), xdg-activation, xdg-system-bell, xdg-dialog, ext-session-lock, ext-idle-notify, idle-inhibit, relative pointer, pointer constraints, security-context, wlr-output-power-management, wlr-screencopy and ext-image-copy-capture. X11 apps run through [xwayland-satellite](https://github.com/Supreeeme/xwayland-satellite), which rustwm starts on a free display when it is installed.
+xdg-shell (offering full screen and minimize in `wm_capabilities`), wlr-layer-shell, clipboard and primary selection, ext and wlr data control, linux-dmabuf, viewporter, fractional scale, single-pixel buffers, alpha modifier, content type, cursor shape, xdg-decoration (the compositor draws no decorations), xdg-activation, xdg-system-bell, xdg-dialog, ext-session-lock, ext-idle-notify, idle-inhibit, keyboard-shortcuts-inhibit, relative pointer, pointer constraints, security-context, wlr-output-power-management, wlr-screencopy and ext-image-copy-capture. X11 apps run through [xwayland-satellite](https://github.com/Supreeeme/xwayland-satellite), which rustwm starts on a free display when it is installed.

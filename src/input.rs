@@ -179,6 +179,9 @@ impl State {
 
         // Read here because the filter below runs with the keyboard locked.
         self.bindings.overview_menu = self.layer_menu_open();
+        let can_inhibit = self.can_inhibit_shortcuts();
+        let inhibited = can_inhibit && self.shortcuts_inhibited();
+        let has_inhibitor = can_inhibit && self.has_shortcuts_inhibitor();
 
         // The filter runs after xkb has applied this key, so `mods` already
         // reflects it: on Super's release, `logo` is false.
@@ -217,6 +220,8 @@ impl State {
                 state.bindings.overview = state.overview.open;
                 state.bindings.overview_text = state.overview.has_text();
                 state.bindings.dialog = state.end_session.is_modal();
+                state.bindings.inhibited = inhibited;
+                state.bindings.has_inhibitor = has_inhibitor;
                 let outcome = if swallow && pressed {
                     state.bindings.swallow(keycode.raw())
                 } else {
@@ -360,6 +365,7 @@ impl State {
             }
             Action::CycleGroup { forward } => self.cycle_group(forward),
             Action::ToggleNightLight => self.toggle_night_light(),
+            Action::ToggleShortcutsInhibit => self.toggle_shortcuts_inhibit(),
             Action::Quit => {
                 info!("quit requested");
                 self.loop_signal.stop();
