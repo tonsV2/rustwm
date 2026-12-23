@@ -33,6 +33,8 @@ pub struct ManagedWindow {
     /// Taken off the screen until the user picks it again (see
     /// `crate::minimize`). Only ever set on a mapped window.
     pub minimized: bool,
+    /// On a desktop that is not shown (see `crate::desktops`).
+    pub elsewhere: bool,
     /// The tile a group member was zoomed to full screen from, which the next Super+arrow puts it back in.
     pub unzoomed: Option<Layout>,
     /// The client asked to cover the whole output, as a video player does, until it asks to leave or the user snaps it.
@@ -46,7 +48,7 @@ impl ManagedWindow {
     /// Whether the window has its place on the screen, though other windows
     /// may cover it.
     pub fn on_screen(&self) -> bool {
-        self.mapped && !self.minimized
+        self.mapped && !self.minimized && !self.elsewhere
     }
 
     pub fn wl_surface(&self) -> Option<&WlSurface> {
@@ -122,6 +124,8 @@ pub struct WindowState {
     title: String,
     mapped: bool,
     minimized: bool,
+    /// The desktop's number, from 1; `None` while it is not mapped.
+    desktop: Option<usize>,
     layout: Option<Layout>,
     fullscreen: bool,
     /// Where the window is in the space; `None` while it is not in it.
@@ -146,6 +150,7 @@ impl State {
             title,
             mapped: window.mapped,
             minimized: window.minimized,
+            desktop: self.desktops.of(window.id).map(|d| d.number()),
             layout: window.layout,
             fullscreen: window.fullscreen,
             geometry,

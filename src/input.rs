@@ -9,7 +9,7 @@ use smithay::{
     },
     desktop::layer_map_for_output,
     input::{
-        keyboard::{FilterResult, Keycode, Keysym},
+        keyboard::{FilterResult, Keycode, Keysym, KeysymHandle},
         pointer::{AxisFrame, ButtonEvent, MotionEvent, RelativeMotionEvent},
     },
     reexports::calloop::timer::{TimeoutAction, Timer},
@@ -194,7 +194,7 @@ impl State {
             serial,
             time,
             |state, mods, handle| {
-                let key = match classify(handle.modified_sym()) {
+                let key = match classify_with_shift(&handle) {
                     // An empty command leaves the key to the client.
                     Key::Command(command) if state.config.commands.get(command).is_empty() => {
                         Key::Other
@@ -335,18 +335,10 @@ impl State {
                     self.minimize_window(id);
                 }
             }
-            Action::FocusNth(n) => {
-                self.close_overview();
-                // Dialogs are left out, so the numbers stay put when one opens.
-                let nth = self
-                    .windows
-                    .iter()
-                    .filter(|w| w.mapped)
-                    .filter(|w| w.window.toplevel().is_some_and(|t| t.parent().is_none()))
-                    .nth(n - 1)
-                    .map(|w| w.id);
-                if let Some(id) = nth {
-                    self.focus_window(id);
+            Action::SwitchDesktop(desktop) => self.switch_desktop(desktop),
+            Action::MoveToDesktop(desktop) => {
+                if let Some(id) = self.shortcut_window() {
+                    self.move_to_desktop(id, desktop);
                 }
             }
             Action::Group => match self.shortcut_window() {
@@ -671,6 +663,19 @@ impl AxisInput {
             amount: axes.map(|axis| event.amount(axis)),
             v120: axes.map(|axis| event.amount_v120(axis)),
         }
+    }
+}
+
+/// The key, as [`classify`] names it. A digit key is a digit also when
+/// Shift turns it into a symbol, as on a US keyboard, so that
+/// Super+Shift+1 to 9 work.
+fn classify_with_shift(handle: &KeysymHandle<'_>) -> Key {
+    match classify(handle.modified_sym()) {
+        Key::Other => match handle.raw_syms().first().copied().map(classify) {
+            Some(digit @ Key::Digit(_)) => digit,
+            _ => Key::Other,
+        },
+        key => key,
     }
 }
 

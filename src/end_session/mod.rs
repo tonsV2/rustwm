@@ -386,6 +386,29 @@ impl State {
         }
     }
 
+    /// Whether windows are being asked to close for a log out, restart or
+    /// power off.
+    pub fn end_session_is_closing(&self) -> bool {
+        self.end_session.machine.waiting_for_windows()
+    }
+
+    /// Shows a desktop with a window still open, when the current one has
+    /// none, so that a window waiting on the user is in sight.
+    fn show_open_windows(&mut self) {
+        let current = self.desktops.current();
+        let mut open = self
+            .windows
+            .iter()
+            .filter(|w| w.mapped)
+            .filter_map(|w| self.desktops.of(w.id));
+        if open.clone().any(|desktop| desktop == current) {
+            return;
+        }
+        if let Some(desktop) = open.next() {
+            self.switch_desktop(desktop);
+        }
+    }
+
     fn mapped_window_count(&self) -> usize {
         self.windows.iter().filter(|w| w.mapped).count()
     }
@@ -526,6 +549,7 @@ impl State {
             if state.end_session.ticket == ticket {
                 let count = state.mapped_window_count();
                 state.end_session.machine.grace_over(count);
+                state.show_open_windows();
                 // The panel may now be under the pointer.
                 state.refresh_pointer_focus();
             }
