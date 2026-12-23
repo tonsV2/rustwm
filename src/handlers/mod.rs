@@ -173,7 +173,7 @@ impl FractionalScaleHandler for State {
 }
 
 impl State {
-    /// The output of the window or layer surface that `surface` is, or is a
+    /// The output of the window, layer surface or lock surface that `surface` is, or is a
     /// subsurface or popup of.
     fn output_of(&self, surface: &WlSurface) -> Option<Output> {
         let mut root = tree_root(surface);
@@ -183,6 +183,7 @@ impl State {
         self.window_for_surface(&root)
             .map(|window| window.output.clone())
             .or_else(|| self.layer_for_surface(&root).map(|(output, _)| output))
+            .or_else(|| self.lock_surface_output(&root))
     }
 
     /// Tells `surface`, new in the tree of `parent`, the scale of the output

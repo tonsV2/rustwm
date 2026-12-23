@@ -71,10 +71,8 @@ impl State {
         if let Backend::Udev(_) = self.backend {
             crate::udev::set_power(self, output, on);
         }
-        // A lock waiting for its first frame is complete: nothing is shown.
-        if !self.is_showing() {
-            self.lock_frame_shown();
-        }
+        // A lock no longer waits for a frame on an output that is off.
+        self.confirm_lock();
     }
 
     /// Whether any output is off, as after `wlopm --off`.

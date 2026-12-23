@@ -221,6 +221,8 @@ pub struct Switcher {
     /// Loaded on first use; the inner `None` means no font was found.
     font: Option<Option<Font>>,
     visible: bool,
+    /// Where the switch in progress is shown.
+    pub output: Option<Output>,
     /// Whether the pointer moved since the switcher showed or the keyboard
     /// last moved the selection, so the thumbnail under it is highlighted.
     /// Which thumbnail that is gets worked out from where the pointer is
@@ -261,6 +263,7 @@ struct Images {
 impl Switcher {
     pub fn hide(&mut self) {
         self.visible = false;
+        self.output = None;
         self.hover = false;
         self.session += 1;
         self.scroll = 0.0;
@@ -367,6 +370,7 @@ impl State {
         }
 
         self.switcher.hide();
+        self.switcher.output = self.active_output();
         let session = self.switcher.session;
         let timer = Timer::from_duration(SHOW_DELAY);
         let inserted = self.loop_handle.insert_source(timer, move |_, _, state| {
@@ -379,6 +383,15 @@ impl State {
             warn!(%err, "failed to schedule window switcher");
             self.switcher.visible = true;
         }
+    }
+
+    /// Ends the Alt+Tab switch in progress with nothing changed.
+    pub fn cancel_switch(&mut self) {
+        self.focus.cancel_switch();
+        self.switcher.hide();
+        // A dialog that became modal during the switch takes the focus.
+        self.sync_focus();
+        self.update_pointer_constraint();
     }
 
     /// Ends the Alt+Tab switch in progress on the selected entry, which gets
@@ -457,8 +470,7 @@ impl State {
     }
 
     /// Moves the Alt+Tab selection a row down or up the grid (Down and Up),
-    /// as laid out on the output under the pointer, where clicks are tested
-    /// too. Stops at the first and last rows; on the row above a shorter
+    /// as laid out on the switcher's output. Stops at the first and last rows; on the row above a shorter
     /// last row, Down goes to the last window when nothing is right below.
     /// With one row, whether it shows every window or scrolls, and before
     /// the switcher shows, it steps through the windows as Left and Right
@@ -469,8 +481,10 @@ impl State {
             return;
         };
         let screen = self
-            .active_output()
-            .and_then(|output| self.space.output_geometry(&output))
+            .switcher
+            .output
+            .as_ref()
+            .and_then(|output| self.space.output_geometry(output))
             .map(|geometry| (geometry.size.w, geometry.size.h));
         let panel = match screen {
             Some(screen) if self.switcher.visible => {
@@ -517,9 +531,9 @@ impl State {
             return Hit::Outside;
         };
         let Some(geometry) = self
-            .space
-            .output_under(pos)
-            .next()
+            .switcher
+            .output
+            .as_ref()
             .and_then(|output| self.space.output_geometry(output))
         else {
             return Hit::Outside;
@@ -608,9 +622,9 @@ impl State {
     }
 
     /// The switcher for `output`, front to back, ready to draw on top of
-    /// everything else. Empty while it is hidden.
+    /// everything else. Empty while it is hidden or on another output.
     pub fn switcher_elements(&mut self, output: &Output) -> Vec<SwitcherElement> {
-        if !self.switcher.visible {
+        if !self.switcher.visible || self.switcher.output.as_ref() != Some(output) {
             return Vec::new();
         }
         let Some(view) = self.switcher_view() else {

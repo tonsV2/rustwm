@@ -65,6 +65,7 @@ use crate::{
         text_width, tint,
     },
     system::SystemAction,
+    window::ManagedWindow,
 };
 
 // Sizes in logical pixels.
@@ -126,6 +127,8 @@ pub struct OverviewState {
 
 pub struct Overview {
     pub open: bool,
+    /// Where it is shown while open; the other outputs keep their windows.
+    pub output: Option<Output>,
     query: String,
     /// Where typing goes, as a character index into the query.
     caret: usize,
@@ -312,6 +315,7 @@ impl Overview {
             .map_err(|err| anyhow::anyhow!("failed to listen for file search results: {err}"))?;
         Ok(Self {
             open: false,
+            output: None,
             query: String::new(),
             caret: 0,
             caret_on: true,
@@ -337,6 +341,10 @@ impl Overview {
             open: self.open,
             query: self.query.clone(),
         }
+    }
+
+    pub fn covers(&self, output: &Output) -> bool {
+        self.open && self.output.as_ref() == Some(output)
     }
 
     pub fn has_text(&self) -> bool {
@@ -546,11 +554,15 @@ impl State {
         if self.overview.open || self.is_locked() || self.end_session.is_modal() {
             return;
         }
-        info!("overview opened");
+        let Some(output) = self.active_output() else {
+            return;
+        };
+        info!(output = output.name(), "overview opened");
         // An Alt+Tab switch in progress ends with nothing changed.
         self.focus.cancel_switch();
         self.switcher.hide();
         self.overview.open = true;
+        self.overview.output = Some(output);
         self.overview.query.clear();
         self.overview.caret = 0;
         self.overview.selected = 0;
@@ -585,6 +597,7 @@ impl State {
         self.overview.scene = None;
         self.overview.cache = None;
         self.overview_panel(false);
+        self.overview.output = None;
         self.sync_focus();
         self.refresh_pointer_focus();
     }
@@ -720,10 +733,10 @@ impl State {
     /// selecting text into it does not set it off, nor over a full screen
     /// window, such as a video, nor while the screen is locked.
     pub fn hot_corner_moved(&mut self, pos: Point<f64, Logical>) {
-        let Some(screen) = self
-            .first_output()
-            .and_then(|output| self.space.output_geometry(&output))
-        else {
+        let Some(output) = self.first_output() else {
+            return;
+        };
+        let Some(screen) = self.space.output_geometry(&output) else {
             return;
         };
         // Updated first, whatever else holds the corner back, so it does
@@ -738,8 +751,8 @@ impl State {
         // Any full screen window, not just the focused one, since its dialog
         // can have the focus while it still covers the corner. The open
         // overview covers it in turn, so the corner can close that.
-        let fullscreen =
-            !self.overview.open && self.windows.iter().any(|w| w.fullscreen && w.on_screen());
+        let covers_corner = |w: &ManagedWindow| w.fullscreen && w.on_screen() && w.output == output;
+        let fullscreen = !self.overview.open && self.windows.iter().any(covers_corner);
         // The dialog and the screenshot overlay hold the corner back too. The
         // visit was still used up above, so the corner does not fire the
         // moment they close.
@@ -773,13 +786,17 @@ impl State {
 
     /// A left click in the overview takes the item under the pointer, or
     /// closes the highlighted tile's windows when it is on its close button;
-    /// a middle click on a tile closes its windows. Returns whether the
-    /// click was the overview's; clicks on the panel are not, nor is any
-    /// click while a menu of the panel is open, since one outside the menu
-    /// only closes it.
+    /// a middle click on a tile closes its windows. A click on another output
+    /// closes the overview. Returns whether the click was the overview's;
+    /// clicks on the panel are not, nor is any click while a menu of the
+    /// panel is open, since one outside the menu only closes it.
     pub fn overview_click(&mut self, pos: Point<f64, Logical>, button: u32) -> bool {
         if !self.overview.open || self.surface_under(pos).is_some() || self.layer_menu_open() {
             return false;
+        }
+        if self.space.output_under(pos).next() != self.overview.output.as_ref() {
+            self.close_overview();
+            return true;
         }
         if button == BTN_LEFT
             && let Some(windows) = self.overview.close_button_at(pos)
@@ -981,9 +998,9 @@ impl State {
     }
 
     /// The overview for `output`, front to back, ready to draw over the
-    /// windows. Empty while it is closed.
+    /// windows. Empty while it is closed or on another output.
     pub fn overview_elements(&mut self, output: &Output) -> Vec<SwitcherElement> {
-        if !self.overview.open {
+        if !self.overview.covers(output) {
             return Vec::new();
         }
         let Some(scene) = self.overview_scene(output) else {
