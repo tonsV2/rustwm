@@ -29,7 +29,7 @@ impl State {
         // Most recently used first, so demoting keeps their order.
         for &member in &family {
             self.hide_minimized(member);
-            self.focus.demote(member);
+            self.desktops.demote(member, &mut self.focus);
         }
         info!(window = id.0, "window minimized");
         self.sync_focus();
@@ -107,6 +107,7 @@ impl State {
         self.sync_focus();
         if !restored.is_empty() {
             self.raise_restored_dialogs(&restored);
+            self.restore_on_other_desktops(first, &restored);
             self.refresh_pointer_focus();
         }
     }
@@ -121,6 +122,17 @@ impl State {
                 self.raise_with_dialogs(id, false);
             }
         }
+    }
+
+    /// Brings pinned windows that just came back forward on the desktops not
+    /// shown too, in the order they have here. `first`, now focused, goes
+    /// along though it may not have been minimized: a dialog that opened for
+    /// a minimized window must not end up behind it.
+    fn restore_on_other_desktops(&mut self, first: WindowId, restored: &[WindowId]) {
+        let mut windows = self.focus.order().to_vec();
+        windows.retain(|id| *id == first || restored.contains(id));
+        let stack = self.stacking_order_of(&windows);
+        self.desktops.restore(&windows, &stack);
     }
 
     /// The window with the focus: none while every window is minimized, or

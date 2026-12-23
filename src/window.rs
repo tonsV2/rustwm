@@ -131,8 +131,10 @@ pub struct WindowState {
     title: String,
     mapped: bool,
     minimized: bool,
-    /// The desktop's number, from 1; `None` while it is not mapped.
+    /// The desktop's number, from 1, the current one's for a pinned window;
+    /// `None` while it is not mapped.
     desktop: Option<usize>,
+    pinned: bool,
     layout: Option<Layout>,
     fullscreen: bool,
     /// Where the window is in the space; `None` while it is not in it.
@@ -160,6 +162,7 @@ impl State {
             mapped: window.mapped,
             minimized: window.minimized,
             desktop: self.desktops.of(window.id).map(|d| d.number()),
+            pinned: self.desktops.is_pinned(window.id),
             layout: window.layout,
             fullscreen: window.fullscreen,
             geometry,

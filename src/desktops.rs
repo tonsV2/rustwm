@@ -32,16 +32,29 @@ impl Desktop {
     }
 }
 
+/// Where a window is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    On(Desktop),
+    /// On every desktop.
+    Pinned,
+}
+
 /// Which desktop each window is on, and the state of the desktops not shown.
 ///
 /// The current desktop's focus history is `State::focus`, which the methods
 /// here take as `focus`, and its stacking order is the space's. Its slot in
 /// `parked` is empty.
+///
+/// A pinned window is in the current focus history and in the history and
+/// stack of every parked desktop other than the current one. Each desktop
+/// has it at a place of its own. While it is minimized it is last in all the
+/// histories, and a stack can lack it until it is restored.
 #[derive(Debug, Default)]
 pub struct Desktops {
     current: Desktop,
     /// Only mapped windows are on a desktop.
-    windows: HashMap<WindowId, Desktop>,
+    windows: HashMap<WindowId, Place>,
     parked: [Parked; COUNT],
 }
 
@@ -58,6 +71,22 @@ impl Parked {
         self.stack.retain(|&w| w != id);
         self.stack.push(id);
     }
+
+    /// Makes `windows`, most recently used first, the most recently used
+    /// here. `stack` has those of them that are shown, back to front, and
+    /// they go in front; the others are minimized and go last in the focus
+    /// history.
+    fn arrive(&mut self, windows: &[WindowId], stack: &[WindowId]) {
+        for &id in windows.iter().rev() {
+            self.focus.promote(id);
+        }
+        for &id in windows.iter().filter(|id| !stack.contains(id)) {
+            self.focus.demote(id);
+        }
+        for &id in stack {
+            self.raise(id);
+        }
+    }
 }
 
 impl Desktops {
@@ -65,21 +94,96 @@ impl Desktops {
         self.current
     }
 
-    /// The desktop window `id` is on; `None` while it is not mapped.
+    /// The desktop window `id` is on, the current one if it is pinned;
+    /// `None` while it is not mapped.
     pub fn of(&self, id: WindowId) -> Option<Desktop> {
+        self.place(id).map(|place| match place {
+            Place::On(desktop) => desktop,
+            Place::Pinned => self.current,
+        })
+    }
+
+    /// Where window `id` is; `None` while it is not mapped.
+    pub fn place(&self, id: WindowId) -> Option<Place> {
         self.windows.get(&id).copied()
+    }
+
+    pub fn is_pinned(&self, id: WindowId) -> bool {
+        self.place(id) == Some(Place::Pinned)
     }
 
     pub fn is_current(&self, id: WindowId) -> bool {
         self.of(id) == Some(self.current)
     }
 
-    /// Puts a newly mapped window on `desktop`, out of any focus history it
-    /// got into before it was mapped. It joins `desktop`'s when it is
-    /// promoted.
-    pub fn open(&mut self, id: WindowId, desktop: Desktop, focus: &mut FocusHistory) {
+    /// Puts a newly mapped window at `place`, out of any focus history it
+    /// got into before it was mapped. It joins its desktop's when it is
+    /// promoted; a pinned one is at once the most recently used and the front
+    /// one on every desktop not shown.
+    pub fn open(&mut self, id: WindowId, place: Place, focus: &mut FocusHistory) {
         self.remove(id, focus);
-        self.windows.insert(id, desktop);
+        self.windows.insert(id, place);
+        if place == Place::Pinned {
+            for parked in self.parked_elsewhere() {
+                parked.arrive(&[id], &[id]);
+            }
+        }
+    }
+
+    /// Puts `windows`, on the current desktop and most recently used first,
+    /// on every desktop. On the others they arrive as moved windows do, with
+    /// `stack` as in [`Self::move_windows`]; the current one stays as it is.
+    pub fn pin(&mut self, windows: &[WindowId], stack: &[WindowId]) {
+        for &id in windows {
+            self.windows.insert(id, Place::Pinned);
+        }
+        for parked in self.parked_elsewhere() {
+            parked.arrive(windows, stack);
+        }
+    }
+
+    /// Leaves pinned `windows` on the current desktop only.
+    pub fn unpin(&mut self, windows: &[WindowId]) {
+        for &id in windows {
+            self.windows.insert(id, Place::On(self.current));
+            self.forget_parked(id);
+        }
+    }
+
+    /// Lets window `id`, which has the focus, keep it when `to` is shown
+    /// next, if it is pinned.
+    pub fn keep_focus(&mut self, id: WindowId, to: Desktop) {
+        if self.is_pinned(id) && to != self.current {
+            self.parked[to.0].arrive(&[id], &[id]);
+        }
+    }
+
+    /// Makes minimized window `id` the least recently used, on every desktop
+    /// if it is pinned.
+    pub fn demote(&mut self, id: WindowId, focus: &mut FocusHistory) {
+        focus.demote(id);
+        if self.is_pinned(id) {
+            for parked in self.parked_elsewhere() {
+                parked.focus.demote(id);
+            }
+        }
+    }
+
+    /// Makes the pinned ones of `windows`, back from being minimized, the
+    /// most recently used and the front ones on every desktop not shown.
+    /// `windows` is most recently used first and `stack` has the same windows
+    /// back to front.
+    pub fn restore(&mut self, windows: &[WindowId], stack: &[WindowId]) {
+        let pinned = |ids: &[WindowId]| -> Vec<WindowId> {
+            ids.iter()
+                .copied()
+                .filter(|&id| self.is_pinned(id))
+                .collect()
+        };
+        let (windows, stack) = (pinned(windows), pinned(stack));
+        for parked in self.parked_elsewhere() {
+            parked.arrive(&windows, &stack);
+        }
     }
 
     /// Makes window `id` the most recently used on its desktop, and the
@@ -99,10 +203,24 @@ impl Desktops {
     pub fn remove(&mut self, id: WindowId, focus: &mut FocusHistory) {
         self.windows.remove(&id);
         focus.remove(id);
+        self.forget_parked(id);
+    }
+
+    fn forget_parked(&mut self, id: WindowId) {
         for parked in &mut self.parked {
             parked.focus.remove(id);
             parked.stack.retain(|&w| w != id);
         }
+    }
+
+    /// The desktops not shown.
+    fn parked_elsewhere(&mut self) -> impl Iterator<Item = &mut Parked> {
+        let current = self.current.0;
+        self.parked
+            .iter_mut()
+            .enumerate()
+            .filter(move |&(index, _)| index != current)
+            .map(|(_, parked)| parked)
     }
 
     /// Makes `to` the current desktop. `stack` is what the desktop left
@@ -139,23 +257,18 @@ impl Desktops {
         if to == self.current {
             return;
         }
-        for &id in windows.iter().rev() {
+        for &id in windows {
             self.remove(id, focus);
-            self.windows.insert(id, to);
-            self.parked[to.0].focus.promote(id);
+            self.windows.insert(id, Place::On(to));
         }
-        let target = &mut self.parked[to.0];
-        for &id in windows.iter().filter(|id| !stack.contains(id)) {
-            target.focus.demote(id);
-        }
-        target.stack.extend(stack);
+        self.parked[to.0].arrive(windows, stack);
     }
 }
 
 impl State {
     /// Shows `desktop` on every output, with the focus on the window used
-    /// last there. Closes the overview, also when `desktop` is already the
-    /// current one.
+    /// last there, or still on the focused window if that is pinned. Closes
+    /// the overview, also when `desktop` is already the current one.
     pub fn switch_desktop(&mut self, desktop: Desktop) {
         if desktop == self.desktops.current() {
             self.close_overview();
@@ -168,8 +281,13 @@ impl State {
         self.close_layer_menu();
         self.release_grabs();
 
+        if let Some(focused) = self.focused_window() {
+            self.desktops.keep_focus(focused, desktop);
+        }
         for &id in &shown {
-            self.take_off_screen(id);
+            if !self.desktops.is_pinned(id) {
+                self.take_off_screen(id);
+            }
         }
         let stack = self.desktops.switch(desktop, shown, &mut self.focus);
         self.mark_elsewhere();
@@ -182,6 +300,8 @@ impl State {
             .map(|w| w.id)
             .collect();
         order.extend(stack);
+        // A pinned window is still in the space, where placing it again only
+        // brings it to the front, so the order comes out right.
         for id in order {
             if self.window(id).is_some_and(|w| w.on_screen()) {
                 self.place_window(id);
@@ -200,14 +320,17 @@ impl State {
     }
 
     /// Moves window `id`, on the current desktop, to `desktop` without
-    /// following it. Its dialogs and its group go along.
+    /// following it. Its dialogs and its group go along. A pinned window is
+    /// unpinned, so it ends up on `desktop` only.
     pub fn move_to_desktop(&mut self, id: WindowId, desktop: Desktop) {
+        if self.desktops.is_pinned(id) {
+            self.toggle_pin(id);
+        }
         if desktop == self.desktops.current() || !self.desktops.is_current(id) {
             return;
         }
         let windows = self.moving_with(id);
-        let mut stack = self.stacking_order();
-        stack.retain(|w| windows.contains(w));
+        let stack = self.stacking_order_of(&windows);
         self.close_menus_of(&windows);
         for &window in &stack {
             self.take_off_screen(window);
@@ -224,6 +347,24 @@ impl State {
         self.refresh_pointer_focus();
     }
 
+    /// Pins window `id`, on the current desktop, to every desktop, or leaves
+    /// it on this one only if it is pinned. Its dialogs and its group go
+    /// along.
+    pub fn toggle_pin(&mut self, id: WindowId) {
+        if !self.desktops.is_current(id) {
+            return;
+        }
+        let windows = self.moving_with(id);
+        if self.desktops.is_pinned(id) {
+            self.desktops.unpin(&windows);
+            info!(window = id.0, "window unpinned");
+        } else {
+            let stack = self.stacking_order_of(&windows);
+            self.desktops.pin(&windows, &stack);
+            info!(window = id.0, "window pinned to every desktop");
+        }
+    }
+
     /// Shows the desktop window `id` is on, if it is another one, with `id`
     /// as its most recently used window so that no other window there gets
     /// the focus in between.
@@ -236,15 +377,19 @@ impl State {
         }
     }
 
-    /// Puts newly mapped window `id` on its parent's desktop, or on the
-    /// current one. Returns whether that is the current one.
+    /// Puts newly mapped window `id` on its parent's desktop, on every one
+    /// if its parent is pinned, or on the current one. Returns whether it is
+    /// on the current one.
     pub fn open_on_desktop(&mut self, id: WindowId) -> bool {
-        let desktop = self
+        let place = self
             .parent_of(id)
-            .and_then(|parent| self.desktops.of(parent))
-            .unwrap_or(self.desktops.current());
-        self.desktops.open(id, desktop, &mut self.focus);
+            .and_then(|parent| self.desktops.place(parent))
+            .unwrap_or(Place::On(self.desktops.current()));
+        self.desktops.open(id, place, &mut self.focus);
         self.mark_elsewhere();
+        let Place::On(desktop) = place else {
+            return true;
+        };
         if desktop == self.desktops.current() {
             return true;
         }
@@ -261,6 +406,22 @@ impl State {
             "window opened on hidden desktop"
         );
         false
+    }
+
+    /// Unpins the dialogs of pinned window `id`, which is going away: it comes
+    /// back unpinned if it is mapped again, and they must not stay pinned
+    /// without it.
+    pub fn unpin_dialogs_of(&mut self, id: WindowId) {
+        if !self.desktops.is_pinned(id) {
+            return;
+        }
+        let dialogs: Vec<WindowId> = self
+            .windows
+            .iter()
+            .map(|w| w.id)
+            .filter(|&w| self.desktops.is_pinned(w) && self.ancestors_of(w).contains(&id))
+            .collect();
+        self.desktops.unpin(&dialogs);
     }
 
     /// Forgets window `id`, unmapped or destroyed, on whichever desktop it is.
@@ -303,6 +464,13 @@ impl State {
             .filter_map(|element| self.windows.iter().find(|w| &w.window == element))
             .map(|w| w.id)
             .collect()
+    }
+
+    /// Those of `windows` that are on the screen, back to front.
+    pub fn stacking_order_of(&self, windows: &[WindowId]) -> Vec<WindowId> {
+        let mut stack = self.stacking_order();
+        stack.retain(|id| windows.contains(id));
+        stack
     }
 
     /// Window `id` and the windows of the current desktop that move with it,
@@ -353,7 +521,7 @@ mod tests {
     /// Windows opened on the current desktop, the last one focused.
     fn open(desktops: &mut Desktops, focus: &mut FocusHistory, windows: &[u64]) {
         for id in ids(windows) {
-            desktops.open(id, desktops.current(), focus);
+            desktops.open(id, Place::On(desktops.current()), focus);
             desktops.promote(id, focus);
         }
     }
@@ -437,7 +605,7 @@ mod tests {
         // Asked for full screen before its first buffer, while desktop 1 showed.
         focus.promote(WindowId(2));
         desktops.switch(desktop(2), ids(&[1]), &mut focus);
-        desktops.open(WindowId(2), desktop(2), &mut focus);
+        desktops.open(WindowId(2), Place::On(desktop(2)), &mut focus);
         desktops.promote(WindowId(2), &mut focus);
         assert_eq!(focus.order(), ids(&[2]));
         desktops.switch(desktop(1), ids(&[2]), &mut focus);
@@ -465,12 +633,167 @@ mod tests {
         desktops.switch(desktop(2), ids(&[1, 2, 3]), &mut focus);
 
         // A dialog opens there, and another window is activated.
-        desktops.open(WindowId(4), desktop(1), &mut focus);
+        desktops.open(WindowId(4), Place::On(desktop(1)), &mut focus);
         desktops.promote(WindowId(4), &mut focus);
         desktops.promote(WindowId(1), &mut focus);
         assert_eq!(focus.current(), None);
         let stack = desktops.switch(desktop(1), Vec::new(), &mut focus);
         assert_eq!(stack, ids(&[2, 3, 4, 1]));
         assert_eq!(focus.order(), ids(&[1, 4, 3, 2]));
+    }
+
+    /// Windows 1 and 2 on desktop 1, with 3 and 4 on desktop 2, and 1
+    /// pinned while desktop 1 is shown.
+    fn pinned() -> (Desktops, FocusHistory) {
+        let (mut desktops, mut focus) = (Desktops::default(), FocusHistory::default());
+        desktops.switch(desktop(2), Vec::new(), &mut focus);
+        open(&mut desktops, &mut focus, &[3, 4]);
+        desktops.switch(desktop(1), ids(&[3, 4]), &mut focus);
+        open(&mut desktops, &mut focus, &[1, 2]);
+        desktops.pin(&ids(&[1]), &ids(&[1]));
+        (desktops, focus)
+    }
+
+    #[test]
+    fn a_pinned_window_is_first_and_in_front_on_every_other_desktop() {
+        let (mut desktops, mut focus) = pinned();
+        assert_eq!(focus.order(), ids(&[2, 1]), "desktop 1 is as it was");
+        assert!(desktops.is_pinned(WindowId(1)));
+        assert!(!desktops.is_pinned(WindowId(2)));
+
+        let mut left = ids(&[1, 2]);
+        for number in 2..=9 {
+            let stack = desktops.switch(desktop(number), left, &mut focus);
+            let (shown, order) = if number == 2 {
+                (ids(&[3, 4, 1]), ids(&[1, 4, 3]))
+            } else {
+                (ids(&[1]), ids(&[1]))
+            };
+            assert_eq!(stack, shown);
+            assert_eq!(focus.order(), order);
+            assert_eq!(desktops.of(WindowId(1)), Some(desktop(number)));
+            assert!(desktops.is_current(WindowId(1)));
+            left = stack;
+        }
+        let stack = desktops.switch(desktop(1), left, &mut focus);
+        assert_eq!(stack, ids(&[1, 2]));
+        assert_eq!(focus.order(), ids(&[2, 1]));
+    }
+
+    #[test]
+    fn each_desktop_has_a_pinned_window_at_its_own_place() {
+        let (mut desktops, mut focus) = pinned();
+        desktops.switch(desktop(2), ids(&[1, 2]), &mut focus);
+        desktops.promote(WindowId(3), &mut focus);
+        let stack = desktops.switch(desktop(1), ids(&[4, 1, 3]), &mut focus);
+        assert_eq!(stack, ids(&[1, 2]));
+        assert_eq!(focus.order(), ids(&[2, 1]));
+        let stack = desktops.switch(desktop(2), stack, &mut focus);
+        assert_eq!(stack, ids(&[4, 1, 3]));
+        assert_eq!(focus.order(), ids(&[3, 1, 4]));
+    }
+
+    #[test]
+    fn only_a_focused_pinned_window_keeps_the_focus() {
+        let (mut desktops, mut focus) = pinned();
+        desktops.switch(desktop(2), ids(&[1, 2]), &mut focus);
+        desktops.promote(WindowId(3), &mut focus);
+        desktops.switch(desktop(1), ids(&[4, 1, 3]), &mut focus);
+
+        // 2, not pinned, has the focus on desktop 1.
+        desktops.keep_focus(WindowId(2), desktop(2));
+        desktops.switch(desktop(2), ids(&[1, 2]), &mut focus);
+        assert_eq!(focus.order(), ids(&[3, 1, 4]));
+        desktops.switch(desktop(1), ids(&[4, 1, 3]), &mut focus);
+
+        desktops.promote(WindowId(1), &mut focus);
+        desktops.keep_focus(WindowId(1), desktop(2));
+        let stack = desktops.switch(desktop(2), ids(&[2, 1]), &mut focus);
+        assert_eq!(stack, ids(&[4, 3, 1]));
+        assert_eq!(focus.order(), ids(&[1, 3, 4]));
+    }
+
+    #[test]
+    fn an_unpinned_window_stays_on_the_current_desktop_only() {
+        let (mut desktops, mut focus) = pinned();
+        desktops.switch(desktop(2), ids(&[1, 2]), &mut focus);
+        desktops.unpin(&ids(&[1]));
+        assert_eq!(desktops.place(WindowId(1)), Some(Place::On(desktop(2))));
+        assert_eq!(focus.order(), ids(&[1, 4, 3]));
+        let mut left = ids(&[3, 4, 1]);
+        for number in [1, 3, 4, 5, 6, 7, 8, 9] {
+            left = desktops.switch(desktop(number), left, &mut focus);
+            assert!(!left.contains(&WindowId(1)));
+            assert!(!focus.order().contains(&WindowId(1)));
+            assert!(!desktops.is_current(WindowId(1)));
+        }
+    }
+
+    #[test]
+    fn a_closed_pinned_window_is_forgotten_everywhere() {
+        let (mut desktops, mut focus) = pinned();
+        desktops.remove(WindowId(1), &mut focus);
+        assert_eq!(desktops.place(WindowId(1)), None);
+        assert_eq!(focus.order(), ids(&[2]));
+        let mut left = ids(&[2]);
+        for number in 2..=9 {
+            left = desktops.switch(desktop(number), left, &mut focus);
+            assert!(!left.contains(&WindowId(1)));
+            assert!(!focus.order().contains(&WindowId(1)));
+        }
+    }
+
+    #[test]
+    fn a_minimized_pinned_window_is_last_everywhere_until_restored() {
+        let (mut desktops, mut focus) = pinned();
+        desktops.demote(WindowId(1), &mut focus);
+        assert_eq!(focus.order(), ids(&[2, 1]));
+        desktops.switch(desktop(2), ids(&[2]), &mut focus);
+        assert_eq!(focus.order(), ids(&[4, 3, 1]));
+
+        desktops.promote(WindowId(1), &mut focus);
+        desktops.restore(&ids(&[1]), &ids(&[1]));
+        assert_eq!(focus.order(), ids(&[1, 4, 3]));
+        let stack = desktops.switch(desktop(1), ids(&[3, 4, 1]), &mut focus);
+        assert_eq!(stack, ids(&[2, 1]));
+        assert_eq!(focus.order(), ids(&[1, 2]));
+    }
+
+    #[test]
+    fn restoring_leaves_windows_not_pinned_on_their_desktop() {
+        let (mut desktops, mut focus) = pinned();
+        desktops.restore(&ids(&[2]), &ids(&[2]));
+        let stack = desktops.switch(desktop(2), ids(&[1, 2]), &mut focus);
+        assert_eq!(stack, ids(&[3, 4, 1]));
+        assert_eq!(focus.order(), ids(&[1, 4, 3]));
+    }
+
+    #[test]
+    fn a_window_pinned_while_minimized_arrives_last() {
+        let (mut desktops, mut focus) = (Desktops::default(), FocusHistory::default());
+        desktops.switch(desktop(2), Vec::new(), &mut focus);
+        open(&mut desktops, &mut focus, &[3]);
+        desktops.switch(desktop(1), ids(&[3]), &mut focus);
+        open(&mut desktops, &mut focus, &[1, 2]);
+
+        // 1 is minimized, so it is not in the stack.
+        desktops.pin(&ids(&[2, 1]), &ids(&[2]));
+        let stack = desktops.switch(desktop(2), ids(&[2]), &mut focus);
+        assert_eq!(stack, ids(&[3, 2]));
+        assert_eq!(focus.order(), ids(&[2, 3, 1]));
+    }
+
+    #[test]
+    fn a_dialog_opened_pinned_is_on_every_desktop() {
+        let (mut desktops, mut focus) = pinned();
+        desktops.open(WindowId(5), Place::Pinned, &mut focus);
+        desktops.promote(WindowId(5), &mut focus);
+        assert_eq!(focus.order(), ids(&[5, 2, 1]));
+        let mut left = ids(&[1, 2, 5]);
+        for number in 2..=9 {
+            left = desktops.switch(desktop(number), left, &mut focus);
+            assert_eq!(left.last(), Some(&WindowId(5)));
+            assert_eq!(focus.order()[..2], ids(&[5, 1]));
+        }
     }
 }

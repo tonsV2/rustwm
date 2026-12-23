@@ -91,7 +91,7 @@ impl Groups {
 }
 
 impl State {
-    /// Groups the snapped windows that can be seen on window `around`'s output, or the primary output without one (Super+g).
+    /// Groups the snapped windows that can be seen on window `around`'s output, or the primary output without one (Super+g). Only windows pinned like `around`, or not pinned without one, are grouped, since a half pinned group would be half missing on the other desktops.
     pub fn group_visible(&mut self, around: Option<WindowId>) {
         let Some(output) = around
             .and_then(|id| self.window(id))
@@ -109,16 +109,18 @@ impl State {
             .map(|w| (w.id, w.layout))
             .collect();
         let layouts: Vec<Option<Layout>> = stack.iter().map(|&(_, layout)| layout).collect();
+        let pinned = around.is_some_and(|id| self.desktops.is_pinned(id));
         let windows: Vec<WindowId> = visible_tiles(&layouts)
             .into_iter()
             .map(|index| stack[index].0)
+            .filter(|&id| self.desktops.is_pinned(id) == pinned)
             .collect();
         match self.groups.group(&windows) {
             Some(group) => {
                 let members: Vec<u64> = self.groups.members(group).iter().map(|w| w.0).collect();
                 info!(?group, ?members, "windows grouped");
             }
-            None => info!("fewer than two snapped windows on screen; nothing grouped"),
+            None => info!("fewer than two snapped windows to group on screen; nothing grouped"),
         }
     }
 
