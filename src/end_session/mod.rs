@@ -49,6 +49,7 @@ use self::{
 };
 use crate::{
     apps::{self, AppInfo},
+    capture::output_rect,
     icon::{IconCache, WindowIcon},
     logind::{Availability, Failure, PowerAction, Reply, Request},
     state::State,
@@ -733,11 +734,11 @@ impl State {
         // The dimming is a flat colour the GPU draws, rather than part of a
         // screen-sized image.
         if placement == Placement::Centre
-            && let Some(mode) = output.current_mode()
+            && let Some(screen) = output_rect(output)
         {
             elements.push(SwitcherElement::Solid(SolidColorRenderElement::new(
                 self.end_session.dim_id.clone(),
-                Rectangle::from_size(mode.size),
+                screen,
                 self.end_session.dim_commit,
                 DIM,
                 Kind::Unspecified,

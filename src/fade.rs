@@ -14,11 +14,10 @@ use smithay::{
         utils::CommitCounter,
     },
     output::Output,
-    utils::Rectangle,
 };
 use tracing::info;
 
-use crate::state::State;
+use crate::{capture::output_rect, state::State};
 
 /// How long the fade to black takes when a lock is asked for.
 pub const LOCK_FADE: Duration = Duration::from_millis(500);
@@ -108,10 +107,9 @@ impl Fade {
             self.commit.increment();
             self.drawn = alpha;
         }
-        let size = output.current_mode()?.size;
         Some(SolidColorRenderElement::new(
             self.id.clone(),
-            Rectangle::from_size(size),
+            output_rect(output)?,
             self.commit,
             [0.0, 0.0, 0.0, alpha],
             Kind::Unspecified,

@@ -8,11 +8,42 @@ The search field edits like any text field, with a blinking caret: Left and Righ
 
 The panel works as usual while the overview is open: its tooltips, such as the clock's calendar, and its menus, such as a tray icon's, show in front of the overview. An open menu takes the keys, so the arrow keys, Return and Escape work in it rather than in the overview; only the brightness and volume keys, `Ctrl+Alt+Backspace` and the virtual terminal keys still go to rustwm. A click outside the menu closes it and does nothing else, and a Super tap closes the menu and the overview together.
 
-rustwm uses every connected monitor, side by side with a laptop's own panel on the left; the [configuration](configuration.md) can place them differently. New windows open on the monitor with the pointer, and the windows of one that is unplugged move to the first one left.
+rustwm uses every connected monitor, side by side with a laptop's own panel on the left; the [configuration](configuration.md) or a [display tool](#display-tools) can place them differently. New windows open on the monitor with the pointer, and the windows of one that is unplugged move to the first one left.
 
 With several monitors, the overview opens on the one with the pointer and lists the windows of all of them. The others keep showing their windows, and a click there closes the overview. The Alt+Tab switcher, the brightness and volume indicator and the Log Out, Restart and Power Off dialogs also show on that monitor only. The top left corner that opens the overview is the first monitor's, the leftmost one, which also has the panel.
 
 The windows stay where they are underneath; the overview is only a picture of them, drawn by the compositor from the same textures it shows the windows with, so nothing is copied and no other program is involved.
+
+## Display tools
+
+Tools that speak the wlr-output-management protocol, such as `wlr-randr` and `kanshi`, list the monitors and change their mode, scale, position and rotation, and turn them on and off:
+
+```sh
+wlr-randr                                       # what is connected
+wlr-randr --output DP-1 --scale 1.5
+wlr-randr --output DP-1 --pos 0,1080
+wlr-randr --output DP-1 --transform 90
+wlr-randr --output eDP-1 --off
+```
+
+`kanshi` applies a profile whenever the set of connected monitors changes, such as when a laptop is docked. Add `"kanshi"` to `autostart.commands` in the [configuration](configuration.md) to start it with rustwm, and describe the profiles in `~/.config/kanshi/config`:
+
+```
+profile docked {
+    output eDP-1 disable
+    output DP-1 position 0,0 scale 1.5
+}
+profile {
+    output eDP-1 enable scale 1.25
+}
+```
+
+- A change lasts until the monitor is unplugged or rustwm exits, and is not written to `config.toml`. Changing or removing a monitor's scale there replaces the one a tool set for it. Changing or removing the position of a connected monitor takes the positions of all of them from the file again, since positions only mean something relative to each other. Everything else a tool set stays.
+- The windows of a monitor that is turned off move to the first one left. Turning off the last one is refused, and when the only one still on is unplugged, those that were turned off come on again.
+- A change of size makes room: the monitors next to it move along. Moving a monitor on top of another, or to where one touches none of the others along an edge, is refused, and the tool says it failed. Only the outcome counts, so to move several, name them all in one `wlr-randr` command or `kanshi` profile. One turned on where another already is goes to the right of the others.
+- Monitors go by the maker's full name, model and serial number, as in sway, so `kanshi` profiles that name them like `"Dell Inc. DELL U2720Q 8YB0V83"` work in both. The names come from `/usr/share/hwdata/pnp.ids` (package `hwdata`); without that file the maker is its three-letter code, such as `DEL`.
+- A monitor that is off has no scale to list, so a tool that sends one anyway may turn it on at scale 1; give the scale along with it.
+- Scales from 1 to 4 work. Modes the monitor does not list and adaptive sync are not supported.
 
 ## Night light
 
@@ -101,7 +132,7 @@ commands = [
 ]
 ```
 
-This locks after 5 minutes, turns the monitor off after 10, and locks before the laptop suspends (`-w` makes the suspend wait until the lock screen is up). To lock right away, run `swaylock -f -c 000000 --indicator-idle-visible`, or press `Super+l`. Any key or mouse movement turns the monitor back on; a click that does so goes nowhere, since it was aimed at a dark screen, and so does a key that does so while windows are being closed for Log Out, Restart or Power Off. For two seconds after the monitor turns on, while it may still look black, clicks on that dialog press nothing. `wlr-randr --off` does not work, because rustwm has no output-management protocol; use `wlopm`.
+This locks after 5 minutes, turns the monitor off after 10, and locks before the laptop suspends (`-w` makes the suspend wait until the lock screen is up). To lock right away, run `swaylock -f -c 000000 --indicator-idle-visible`, or press `Super+l`. Any key or mouse movement turns the monitor back on; a click that does so goes nowhere, since it was aimed at a dark screen, and so does a key that does so while windows are being closed for Log Out, Restart or Power Off. For two seconds after the monitor turns on, while it may still look black, clicks on that dialog press nothing. Use `wlopm` for this rather than `wlr-randr --off`, which takes the monitor out of use and moves its windows away; input does not bring it back.
 
 As in GNOME, the lock does not come as a surprise: over the last 10 seconds before swayidle's timeout the screen fades to black, and any key or pointer movement during the fade brings it back and restarts the timeout. rustwm times this from the idle timeouts swayidle registers (the fade precedes the first one that is longer than the fade itself), so no second number has to match swayidle's. `lock.fade_ms` in the [configuration](configuration.md) sets the length, `0` turns it off. `Super+l` and the lock before suspend fade to black in half a second.
 
@@ -170,7 +201,7 @@ Any app connected to rustwm can do this, except Flatpak apps (see below).
 
 Every screenshot is at the monitor's full resolution. It is saved as `Screenshot From <date> <time>.png` in `Screenshots` in your pictures directory, or in `screenshot.directory` from the [configuration](configuration.md), and copied to the clipboard as an image, where it stays until you copy something else. A notification shows the picture; clicking it within ten minutes opens the file. A screenshot that cannot be taken, such as `Alt+Print` on a minimized window highlighted in the overview, says why in a notification.
 
-rustwm also lets outside tools read the screen through the wlr-screencopy and ext-image-copy-capture protocols, and a single window through ext-image-copy-capture, with the windows listed through ext-foreign-toplevel-list. Any app connected to rustwm can use these protocols, as on other wlroots-style desktops: it can read window titles, and capture a window's contents even while other windows cover it. Flatpak apps cannot: Flatpak (1.15.6 and later) connects them through a socket of its own (`security-context`), and rustwm hides screen capture, the window lists and window control, the screen lock, monitor power, idle notification, layer-shell, virtual keyboards and pointers, and clipboard access without a window (data control) from every app that comes in that way. They share the screen through the desktop portal, which asks first. A Flatpak app allowed X11 (`--socket=x11`) runs through xwayland-satellite instead, where, as on any X server, it can watch the other X11 apps, though not the Wayland ones.
+rustwm also lets outside tools read the screen through the wlr-screencopy and ext-image-copy-capture protocols, and a single window through ext-image-copy-capture, with the windows listed through ext-foreign-toplevel-list. Any app connected to rustwm can use these protocols, as on other wlroots-style desktops: it can read window titles, and capture a window's contents even while other windows cover it. Flatpak apps cannot: Flatpak (1.15.6 and later) connects them through a socket of its own (`security-context`), and rustwm hides screen capture, the window lists and window control, the screen lock, monitor power and configuration, idle notification, layer-shell, virtual keyboards and pointers, and clipboard access without a window (data control) from every app that comes in that way. They share the screen through the desktop portal, which asks first. A Flatpak app allowed X11 (`--socket=x11`) runs through xwayland-satellite instead, where, as on any X server, it can watch the other X11 apps, though not the Wayland ones.
 
 [grim](https://gitlab.freedesktop.org/emersion/grim) takes screenshots this way, with [slurp](https://github.com/emersion/slurp) to select an area:
 

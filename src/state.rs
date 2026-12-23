@@ -77,8 +77,8 @@ use crate::{
     focus::{FocusHistory, WindowId},
     group::Groups,
     handlers::{
-        IdleNotifyState, OutputPowerState, ScreenLock, ToplevelIconManager, VirtualKeyboards,
-        VirtualPointers, WlrForeignToplevelState,
+        IdleNotifyState, OutputManagementState, OutputPowerState, ScreenLock, ToplevelIconManager,
+        VirtualKeyboards, VirtualPointers, WlrForeignToplevelState,
     },
     headless::HeadlessData,
     icon::WindowIcon,
@@ -88,6 +88,7 @@ use crate::{
     logind::Logind,
     night_light::NightLight,
     osd::Osd,
+    output_config::Overrides,
     outputs::{self, OutputInfo},
     overview::Overview,
     panel::Panel,
@@ -219,6 +220,7 @@ pub struct State {
     /// client cannot undo that by asking again.
     pub shortcuts_revoked: Vec<WlSurface>,
     pub output_power: OutputPowerState,
+    pub output_management: OutputManagementState,
     pub virtual_keyboards: VirtualKeyboards,
     pub virtual_pointers: VirtualPointers,
     pub seat_state: SeatState<State>,
@@ -266,6 +268,9 @@ pub struct State {
     pub osd: Osd,
     pub panel: Panel,
     pub config: Config,
+    /// What display tools changed about the outputs since they were plugged
+    /// in; see [`State::apply_output_layout`].
+    pub output_overrides: Overrides,
     /// A layer surface that has taken keyboard focus. While set, it keeps
     /// focus over windows.
     pub layer_focus: Option<WlSurface>,
@@ -350,6 +355,7 @@ impl State {
             SecurityContextState::new::<Self, _>(&dh, crate::security::is_privileged);
         let keyboard_shortcuts_inhibit_state = KeyboardShortcutsInhibitState::new::<Self>(&dh);
         let output_power = OutputPowerState::new(&dh);
+        let output_management = OutputManagementState::new(&dh);
         let virtual_keyboards = VirtualKeyboards::new(&dh);
         let virtual_pointers = VirtualPointers::new(&dh);
         let data_device_state = DataDeviceState::new::<Self>(&dh);
@@ -415,6 +421,7 @@ impl State {
             keyboard_shortcuts_inhibit_state,
             shortcuts_revoked: Vec::new(),
             output_power,
+            output_management,
             virtual_keyboards,
             virtual_pointers,
             seat_state,
@@ -442,6 +449,7 @@ impl State {
             osd,
             panel: Panel::default(),
             config,
+            output_overrides: Overrides::new(),
             layer_focus: None,
             layer_menu: None,
             screen_lock: ScreenLock::default(),
@@ -467,6 +475,7 @@ impl State {
         self.end_session_after_dispatch();
         self.carry_out_taskbar_requests();
         self.refresh_taskbars();
+        self.refresh_display_tools();
         if let Err(err) = self.display_handle.flush_clients() {
             warn!(%err, "failed to flush clients");
         }
@@ -561,7 +570,7 @@ impl State {
             Some((output, area?.loc))
         });
 
-        let positions = outputs::arrange(&infos, &self.config.output.monitor);
+        let positions = outputs::arrange(&infos, &self.output_positions());
         let mut moved = Vec::new();
         for (output, position) in outputs.iter().zip(positions) {
             if self.space.output_geometry(output).map(|geo| geo.loc) == Some(position.into()) {
@@ -792,8 +801,8 @@ impl State {
     }
 
     /// Centres the floating windows on `output` that have no parent to
-    /// follow, after the output or the windows moved.
-    fn centre_floating(&mut self, output: &Output) {
+    /// follow, after the output changed or the windows moved.
+    pub fn centre_floating(&mut self, output: &Output) {
         let floating: Vec<(WindowId, Window)> = self
             .windows
             .iter()
