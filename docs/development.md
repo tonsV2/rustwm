@@ -58,7 +58,7 @@ The log names the socket (`ready; run clients with WAYLAND_DISPLAY=wayland-2`). 
 | `rustwmctl test pointer <x> <y>` | Moves the pointer to a logical position |
 | `rustwmctl test button left\|right\|middle [press\|release\|click]` | A mouse button; `click` is the default |
 | `rustwmctl test scroll <dy>` | Scrolls the wheel vertically, 15 to a notch |
-| `rustwmctl test state` | One line of JSON: `outputs`, `windows` (id, app id, title, minimized, desktop, layout, geometry, output, group), `focus`, `desktop` (the current one), `history` (its windows, most recently used first), `keyboard_focus`, `overview`, `switching`, `locked`, `shortcuts_inhibited` and `pointer` |
+| `rustwmctl test state` | One line of JSON: `outputs`, `windows` (id, app id, title, minimized, desktop, layout, geometry, output, group, and the name and image sizes of the icon it set for itself), `focus`, `desktop` (the current one), `history` (its windows, most recently used first), `keyboard_focus`, `overview`, `switching`, `locked`, `shortcuts_inhibited` and `pointer` |
 
 Input requests answer `ok`. For example:
 
@@ -71,6 +71,8 @@ target/debug/rustwmctl test state      # ..."overview":{"open":true,"query":""}.
 grim overview.png
 kill %1
 ```
+
+`cargo run --example window_icon` is a client whose window sets an icon as pixels, then one from the icon theme by name, then none, 5 seconds each.
 
 Use the checkout's `target/debug/rustwmctl`, which knows the test requests, rather than an older installed one. xwayland-satellite starts as usual on a free X display, so X11 apps can be tested too; it stops with rustwm.
 
@@ -97,4 +99,4 @@ A second `gnome-keyring-daemon` on the private bus does not help: `--start` find
 
 ## Protocols
 
-xdg-shell (offering full screen and minimize in `wm_capabilities`), wlr-layer-shell, clipboard and primary selection, ext and wlr data control, linux-dmabuf, viewporter, fractional scale, single-pixel buffers, alpha modifier, content type, cursor shape, xdg-decoration (the compositor draws no decorations), xdg-activation, xdg-system-bell, xdg-dialog, ext-session-lock, ext-idle-notify, idle-inhibit, keyboard-shortcuts-inhibit, relative pointer, pointer constraints, security-context, wlr-output-power-management, virtual-keyboard, wlr-virtual-pointer, ext-foreign-toplevel-list, wlr-foreign-toplevel-management, wlr-screencopy and ext-image-copy-capture. X11 apps run through [xwayland-satellite](https://github.com/Supreeeme/xwayland-satellite), which rustwm starts on a free display when it is installed.
+xdg-shell (offering full screen and minimize in `wm_capabilities`), wlr-layer-shell, clipboard and primary selection, ext and wlr data control, linux-dmabuf, viewporter, fractional scale, single-pixel buffers, alpha modifier, content type, cursor shape, xdg-decoration (the compositor draws no decorations), xdg-activation, xdg-system-bell, xdg-dialog, xdg-toplevel-icon, ext-session-lock, ext-idle-notify, idle-inhibit, keyboard-shortcuts-inhibit, relative pointer, pointer constraints, security-context, wlr-output-power-management, virtual-keyboard, wlr-virtual-pointer, ext-foreign-toplevel-list, wlr-foreign-toplevel-management, wlr-screencopy and ext-image-copy-capture. X11 apps run through [xwayland-satellite](https://github.com/Supreeeme/xwayland-satellite), which rustwm starts on a free display when it is installed.

@@ -20,6 +20,7 @@
 | `src/logind.rs` | Asks logind through `busctl` on a thread whether it can suspend, restart and power off, which programs block a shutdown, and to do it |
 | `src/end_session/` | The Log Out, Restart and Power Off dialog: state machine (`machine.rs`, no Smithay, unit tested), drawing (`draw.rs`) and its timers, input and rendering (`mod.rs`) |
 | `src/apps.rs` | Application names and icons from desktop files and icon themes, and the list of installed applications |
+| `src/icon.rs` | The icon a window sets for itself, and picking between it and its application's (no Smithay, unit tested); `src/handlers/toplevel_icon.rs` copies it from the client |
 | `src/session.rs` | The environment of started apps, the D-Bus session bus and the systemd graphical session |
 | `src/xwayland.rs` | Starts xwayland-satellite for X11 apps |
 | `src/commands.rs` | Runs the brightness, volume and Print key commands |
@@ -38,3 +39,4 @@
 | `src/ipc.rs`, `src/lib.rs` | What the control socket and `rustwmctl` share: the socket's path, the requests and their parsing, and the test key names (unit tested) |
 | `src/bin/rustwmctl.rs` | `rustwmctl night-light toggle\|status` and `rustwmctl test ...`, the control socket's client |
 | `src/gamma.rs` | Writes the night light into the display controller's gamma table (hardware backend only) |
+| `examples/window_icon.rs` | A test client whose window sets its icon as pixels, then by name, then none |
