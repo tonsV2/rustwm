@@ -124,6 +124,7 @@ impl State {
 
     /// Tells every surface on `output` its new scale and lays windows and layer surfaces out again for the new logical size.
     pub fn output_rescaled(&mut self, output: &Output) {
+        self.cancel_screenshot_overlay();
         let scale = output.current_scale().fractional_scale();
         let set_scale = |_: &_, states: &_| {
             with_fractional_scale(states, |fractional| fractional.set_preferred_scale(scale));

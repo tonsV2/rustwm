@@ -44,7 +44,7 @@ gsettings reset org.gnome.mutter.keybindings toggle-tiled-right
 
 ## Testing headless
 
-`scripts/headless.sh` runs rustwm with no window, monitor or input device: it draws offscreen on the GPU's render node and takes input only from its control socket. Nothing of it shows in the session you run it from, so scripts and agents can drive it while you keep working, even when that session is rustwm itself. It runs on a private D-Bus bus, with `XDG_CONFIG_HOME` pointing at a temporary directory that it removes on exit. Screenshots from `Shift+Print` and `Alt+Print` go to `Pictures/Screenshots` in there: the default config sets `screenshot.directory` to it, and `XDG_PICTURES_DIR` and a scratch `user-dirs.dirs` point there for a `RUSTWM_TEST_CONFIG` without one. Arguments go to `cargo run`.
+`scripts/headless.sh` runs rustwm with no window, monitor or input device: it draws offscreen on the GPU's render node and takes input only from its control socket. Nothing of it shows in the session you run it from, so scripts and agents can drive it while you keep working, even when that session is rustwm itself. It runs on a private D-Bus bus, with `XDG_CONFIG_HOME` pointing at a temporary directory that it removes on exit. Screenshots go to `Pictures/Screenshots` in there: the default config sets `screenshot.directory` to it, and `XDG_PICTURES_DIR` and a scratch `user-dirs.dirs` point there for a `RUSTWM_TEST_CONFIG` without one. Arguments go to `cargo run`.
 
 - `RUSTWM_TEST_CONFIG=<file>` uses that config instead of the default, which has a US keyboard and no panel, notifications, battery watcher, autostart, hot corner, file search, lock fade or night light.
 - `RUSTWM_HEADLESS_OUTPUTS` lists the outputs as `WIDTHxHEIGHT[@SCALE]`, comma-separated; the default is `1920x1080@1`. Only the first is used for now.
@@ -58,7 +58,7 @@ The log names the socket (`ready; run clients with WAYLAND_DISPLAY=wayland-2`). 
 | `rustwmctl test pointer <x> <y>` | Moves the pointer to a logical position |
 | `rustwmctl test button left\|right\|middle [press\|release\|click]` | A mouse button; `click` is the default |
 | `rustwmctl test scroll <dy>` | Scrolls the wheel vertically, 15 to a notch |
-| `rustwmctl test state` | One line of JSON: `outputs`, `windows` (id, app id, title, minimized, desktop, pinned, layout, geometry, output, group, and the name and image sizes of the icon it set for itself), `focus`, `desktop` (the current one), `history` (its windows, most recently used first), `keyboard_focus`, `overview`, `switching`, `locked`, `shortcuts_inhibited` and `pointer` |
+| `rustwmctl test state` | One line of JSON: `outputs`, `windows` (id, app id, title, minimized, desktop, pinned, layout, geometry, output, group, and the name and image sizes of the icon it set for itself), `focus`, `desktop` (the current one), `history` (its windows, most recently used first), `keyboard_focus`, `overview`, `switching`, `locked`, `screenshot` (the overlay's mode and selected area while it is open), `shortcuts_inhibited` and `pointer` |
 
 Input requests answer `ok`. For example:
 

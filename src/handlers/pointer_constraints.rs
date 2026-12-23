@@ -6,8 +6,8 @@
 //! pointer leaves that surface; when to turn it on is up to rustwm. A
 //! constraint starts only while its surface's window has the keyboard and
 //! the pointer is over it, inside the region the client gave, and never in
-//! the overview, on the lock screen or during Alt+Tab, so moving the focus
-//! elsewhere, by Alt+Tab, Super or a lock, always frees the pointer. Once
+//! the overview, on the lock screen, in the screenshot overlay or during
+//! Alt+Tab, so moving the focus elsewhere, by Alt+Tab, Super or a lock, always frees the pointer. Once
 //! it holds, the pointer stays on that surface even when a notification or
 //! the panel shows up over it.
 
@@ -170,10 +170,14 @@ impl State {
     }
 
     /// Whether `surface` may hold a pointer constraint: it belongs to the
-    /// window with the keyboard, outside the overview, the lock screen and
-    /// Alt+Tab, whose thumbnails the pointer can click.
+    /// window with the keyboard, outside the overview, the lock screen, the
+    /// screenshot overlay and Alt+Tab, whose thumbnails the pointer can click.
     fn may_constrain(&self, surface: &WlSurface) -> bool {
-        if self.is_locked() || self.overview.open || self.focus.is_switching() {
+        if self.is_locked()
+            || self.overview.open
+            || self.focus.is_switching()
+            || self.screenshot_overlay_open()
+        {
             return false;
         }
         let Some(focus) = self.seat.get_keyboard().and_then(|k| k.current_focus()) else {

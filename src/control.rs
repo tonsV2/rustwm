@@ -37,6 +37,7 @@ use tracing::{debug, info, warn};
 use crate::{
     night_light::{Status, until_text},
     overview::OverviewState,
+    screenshot::OverlayState,
     state::{BackendKind, State},
     window::WindowState,
 };
@@ -214,6 +215,7 @@ impl State {
             overview: self.overview.state(),
             switching: self.focus.is_switching(),
             locked: self.is_locked(),
+            screenshot: self.screenshot_overlay_state(),
             shortcuts_inhibited: self.can_inhibit_shortcuts() && self.shortcuts_inhibited(),
             pointer: [pointer.x, pointer.y],
         }
@@ -281,6 +283,8 @@ struct TestState {
     overview: OverviewState,
     switching: bool,
     locked: bool,
+    /// The screenshot overlay while it is open.
+    screenshot: Option<OverlayState>,
     /// Whether rustwm's shortcuts reach the focused window instead.
     shortcuts_inhibited: bool,
     pointer: [f64; 2],

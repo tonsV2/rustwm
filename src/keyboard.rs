@@ -22,6 +22,8 @@ pub enum Key {
     End,
     F4,
     Return,
+    Space,
+    Print,
     /// A letter key, lowercase: `'l'` for Super+l.
     Char(char),
     /// A digit key on the top row, 1 to 9.
@@ -29,28 +31,23 @@ pub enum Key {
     /// One of the XF86Switch_VT_* keysyms, which the default keymap
     /// produces for Ctrl+Alt+F1..F12.
     SwitchVt(i32),
-    /// A brightness, volume or Print key, bound to an outside command.
+    /// A brightness or volume key, bound to an outside command.
     Command(Command),
     Other,
 }
 
 impl Key {
-    /// The outside command the key runs with `mods` held. Shift+Print and
-    /// Alt+Print run none.
-    pub fn outside_command(self, mods: Mods) -> Option<Command> {
+    /// The outside command the key runs, whatever the modifiers.
+    pub fn outside_command(self) -> Option<Command> {
         match self {
-            Key::Command(command) => match command_action(command, mods) {
-                Action::Run(command) => Some(command),
-                _ => None,
-            },
+            Key::Command(command) => Some(command),
             _ => None,
         }
     }
 }
 
-/// Brightness, volume and Print keys. The compositor has no audio or power
-/// logic of its own; each runs a configurable outside command, except
-/// Shift+Print and Alt+Print (see [`Shot`]).
+/// Brightness and volume keys. The compositor has no audio or power logic of
+/// its own; each runs a configurable outside command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Command {
     BrightnessUp,
@@ -59,22 +56,17 @@ pub enum Command {
     VolumeDown,
     VolumeMute,
     MicMute,
-    Screenshot,
 }
 
 impl Command {
     /// Whether holding the key runs the command again at the key repeat
-    /// rate. Toggles do not repeat, or a held key would flip back and forth,
-    /// and neither does a screenshot.
+    /// rate. Toggles do not repeat, or a held key would flip back and forth.
     pub fn repeats(self) -> bool {
-        !matches!(
-            self,
-            Command::VolumeMute | Command::MicMute | Command::Screenshot
-        )
+        !matches!(self, Command::VolumeMute | Command::MicMute)
     }
 }
 
-/// What a screenshot rustwm takes itself shows.
+/// What a screenshot taken at once shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shot {
     /// The output under the pointer (Shift+Print).
@@ -91,18 +83,16 @@ pub enum App {
     FileManager,
     Browser,
     Lock,
-    ScreenshotArea,
 }
 
 impl App {
-    /// The app Super plus `key`, and Shift if `shift`, starts.
-    pub fn for_key(key: Key, shift: bool) -> Option<Self> {
-        match (key, shift) {
-            (Key::Return, false) => Some(App::Terminal),
-            (Key::Char('f'), false) => Some(App::FileManager),
-            (Key::Char('b'), false) => Some(App::Browser),
-            (Key::Char('l'), false) => Some(App::Lock),
-            (Key::Char('s'), true) => Some(App::ScreenshotArea),
+    /// The app Super plus `key` starts.
+    pub fn for_key(key: Key) -> Option<Self> {
+        match key {
+            Key::Return => Some(App::Terminal),
+            Key::Char('f') => Some(App::FileManager),
+            Key::Char('b') => Some(App::Browser),
+            Key::Char('l') => Some(App::Lock),
             _ => None,
         }
     }
@@ -154,10 +144,16 @@ pub enum Action {
     CancelSwitch,
     /// Change to another virtual terminal (DRM backend only).
     SwitchVt(i32),
-    /// Run the outside command bound to a brightness, volume or Print key.
+    /// Run the outside command bound to a brightness or volume key.
     Run(Command),
     /// Save a screenshot at once.
     Screenshot(Shot),
+    /// Freeze the screen to select an area on it (Print, Super+Shift+s).
+    ScreenshotOverlay,
+    /// Save what the screenshot overlay has selected (Return, Space).
+    ScreenshotConfirm,
+    /// Close the screenshot overlay without a picture (Escape).
+    ScreenshotCancel,
     /// Start an application with a Super shortcut.
     Spawn(App),
     /// Ask the focused window to close (Super+q).
@@ -297,6 +293,10 @@ pub struct Bindings {
     /// before each key. While it does, no key reaches a window and the
     /// Super shortcuts are off; only the keys in [`dialog_action`] work.
     pub dialog: bool,
+    /// Whether the screenshot overlay takes the keys. The caller sets this
+    /// before each key. As with the dialog, no key reaches a window and only
+    /// the keys in [`screenshot_action`] work.
+    pub screenshot: bool,
     /// Whether the focused window inhibits rustwm's shortcuts, as a virtual
     /// machine does. The caller sets this before each key. While set, every
     /// key reaches the window except the ones in [`inhibited_action`].
@@ -341,6 +341,11 @@ impl Bindings {
             self.super_tap = false;
             self.suppressed.insert(keycode);
             return Outcome::intercept(dialog_action(key, mods));
+        }
+        if self.screenshot {
+            self.super_tap = false;
+            self.suppressed.insert(keycode);
+            return Outcome::intercept(screenshot_action(key, mods));
         }
         if self.inhibited {
             // Super goes to the window, so its release must not open the
@@ -391,17 +396,18 @@ impl Bindings {
                 Some(Action::Quit)
             }
             Key::SwitchVt(vt) => Some(Action::SwitchVt(vt)),
+            Key::Print => print_action(mods),
             // With any modifiers, and while switching, since these keys
             // mean nothing else.
-            Key::Command(command) => Some(command_action(command, mods)),
+            Key::Command(command) => Some(Action::Run(command)),
             _ => None,
         };
         self.consume(keycode, action)
     }
 
     /// What Super plus `key`, with or without Shift, does: snap, close,
-    /// minimize, pin, group, change desktop or start an app. These work the
-    /// same on the desktop and in the overview.
+    /// minimize, pin, group, change desktop, select a screenshot or start an
+    /// app. These work the same on the desktop and in the overview.
     fn super_shortcut(&mut self, key: Key, mods: Mods) -> Option<Action> {
         if !mods.logo || mods.alt || mods.ctrl {
             return None;
@@ -417,7 +423,8 @@ impl Bindings {
             }
             Key::Char('g') if mods.shift => Some(Action::Ungroup),
             Key::Digit(n) if mods.shift => Desktop::from_number(n).map(Action::MoveToDesktop),
-            key if mods.shift => App::for_key(key, true).map(Action::Spawn),
+            Key::Char('s') if mods.shift => Some(Action::ScreenshotOverlay),
+            _ if mods.shift => None,
             key => super_action(key),
         }
     }
@@ -455,27 +462,27 @@ impl Bindings {
     }
 }
 
-/// What a brightness, volume or Print key does. Only Print looks at the
-/// modifiers: with just Shift or just Alt, rustwm takes the screenshot itself.
-fn command_action(command: Command, mods: Mods) -> Action {
-    let shift = Mods {
-        shift: true,
-        ..Mods::default()
-    };
-    let alt = Mods {
-        alt: true,
-        ..Mods::default()
-    };
-    match command {
-        Command::Screenshot if mods == shift => Action::Screenshot(Shot::Screen),
-        Command::Screenshot if mods == alt => Action::Screenshot(Shot::Window),
-        command => Action::Run(command),
+/// What Print does: alone it opens the screenshot overlay, with just Shift or
+/// just Alt it takes a screenshot at once.
+fn print_action(mods: Mods) -> Option<Action> {
+    let Mods {
+        logo,
+        alt,
+        ctrl,
+        shift,
+    } = mods;
+    match (shift, alt) {
+        _ if logo || ctrl => None,
+        (false, false) => Some(Action::ScreenshotOverlay),
+        (true, false) => Some(Action::Screenshot(Shot::Screen)),
+        (false, true) => Some(Action::Screenshot(Shot::Window)),
+        (true, true) => None,
     }
 }
 
 /// What Super plus `key`, with no other modifier, does.
 fn super_action(key: Key) -> Option<Action> {
-    if let Some(app) = App::for_key(key, false) {
+    if let Some(app) = App::for_key(key) {
         return Some(Action::Spawn(app));
     }
     match key {
@@ -505,7 +512,8 @@ fn overview_action(key: Key, mods: Mods, text: bool) -> Option<Action> {
     let edit = |edit: Edit| Some(Action::OverviewEdit(edit));
     match key {
         Key::SwitchVt(vt) => Some(Action::SwitchVt(vt)),
-        Key::Command(command) => Some(command_action(command, mods)),
+        Key::Print => print_action(mods),
+        Key::Command(command) => Some(Action::Run(command)),
         Key::Backspace if mods.ctrl && mods.alt => Some(Action::Quit),
         Key::Backspace if ctrl => edit(Edit::DeleteWordBack),
         Key::Delete if ctrl => edit(Edit::DeleteWordForward),
@@ -526,7 +534,7 @@ fn overview_action(key: Key, mods: Mods, text: bool) -> Option<Action> {
         Key::Delete => edit(Edit::Delete),
         Key::Home => edit(Edit::Home),
         Key::End => edit(Edit::End),
-        Key::Char(_) | Key::Digit(_) | Key::Other => Some(Action::OverviewType),
+        Key::Char(_) | Key::Digit(_) | Key::Space | Key::Other => Some(Action::OverviewType),
         Key::Super | Key::Alt | Key::F4 => None,
     }
 }
@@ -538,7 +546,8 @@ fn menu_action(key: Key, mods: Mods) -> Option<Action> {
     match key {
         Key::Backspace if mods.ctrl && mods.alt => Some(Action::Quit),
         Key::SwitchVt(vt) => Some(Action::SwitchVt(vt)),
-        Key::Command(command) => Some(command_action(command, mods)),
+        Key::Print => print_action(mods),
+        Key::Command(command) => Some(Action::Run(command)),
         _ => None,
     }
 }
@@ -553,13 +562,30 @@ fn dialog_action(key: Key, mods: Mods) -> Option<Action> {
     match key {
         Key::Backspace if mods.ctrl && mods.alt => Some(Action::Quit),
         Key::SwitchVt(vt) => Some(Action::SwitchVt(vt)),
-        Key::Command(command) => Some(command_action(command, mods)),
+        Key::Print => print_action(mods),
+        Key::Command(command) => Some(Action::Run(command)),
         _ if mods.ctrl || mods.alt || mods.logo => None,
         Key::Escape => Some(Action::DialogCancel),
         Key::Return => Some(Action::DialogPress),
         Key::Tab => forward(!mods.shift),
         Key::Arrow(Direction::Right | Direction::Down) => forward(true),
         Key::Arrow(Direction::Left | Direction::Up) => forward(false),
+        _ => None,
+    }
+}
+
+/// What a key does while the screenshot overlay takes the keys: Return and
+/// Space save the selection and Escape cancels. As everywhere,
+/// `Ctrl+Alt+Backspace` quits at once, and the virtual terminal, brightness
+/// and volume keys work. Everything else does nothing.
+fn screenshot_action(key: Key, mods: Mods) -> Option<Action> {
+    match key {
+        Key::Backspace if mods.ctrl && mods.alt => Some(Action::Quit),
+        Key::SwitchVt(vt) => Some(Action::SwitchVt(vt)),
+        Key::Command(command) => Some(Action::Run(command)),
+        _ if mods.ctrl || mods.alt || mods.logo => None,
+        Key::Return | Key::Space => Some(Action::ScreenshotConfirm),
+        Key::Escape => Some(Action::ScreenshotCancel),
         _ => None,
     }
 }
@@ -573,7 +599,6 @@ fn dialog_action(key: Key, mods: Mods) -> Option<Action> {
 fn locked_action(key: Key) -> Option<Action> {
     match key {
         Key::SwitchVt(vt) => Some(Action::SwitchVt(vt)),
-        Key::Command(Command::Screenshot) => None,
         Key::Command(command) => Some(Action::Run(command)),
         _ => None,
     }
@@ -593,7 +618,6 @@ fn inhibited_action(key: Key, mods: Mods) -> Option<Action> {
         Key::Char('l') if super_only => Some(Action::Spawn(App::Lock)),
         Key::Backspace if mods.ctrl && mods.alt && !mods.logo && !mods.shift => Some(Action::Quit),
         Key::SwitchVt(vt) => Some(Action::SwitchVt(vt)),
-        Key::Command(Command::Screenshot) => None,
         Key::Command(command) => Some(Action::Run(command)),
         _ => None,
     }
@@ -631,6 +655,7 @@ mod tests {
     const N: u32 = 57;
     const P: u32 = 33;
     const RETURN: u32 = 36;
+    const SPACE: u32 = 65;
     const BACKSPACE: u32 = 22;
     const F2: u32 = 68;
     const F4: u32 = 70;
@@ -1223,7 +1248,6 @@ mod tests {
         assert!(Command::VolumeDown.repeats());
         assert!(!Command::VolumeMute.repeats());
         assert!(!Command::MicMute.repeats());
-        assert!(!Command::Screenshot.repeats());
     }
 
     #[test]
@@ -1268,16 +1292,7 @@ mod tests {
             ..logo()
         };
         assert_eq!(
-            b.key(S, Key::Char('s'), true, super_shift),
-            Outcome::intercept(Some(Action::Spawn(App::ScreenshotArea)))
-        );
-        b.key(S, Key::Char('s'), false, super_shift);
-        assert_eq!(
             b.key(P, Key::Char('p'), true, super_shift),
-            Outcome::forward(None)
-        );
-        assert_eq!(
-            b.key(S, Key::Char('s'), true, logo()),
             Outcome::forward(None)
         );
         for (keycode, key, action) in cases {
@@ -1561,8 +1576,7 @@ mod tests {
             inhibited: true,
             ..Bindings::default()
         };
-        let print = Key::Command(Command::Screenshot);
-        assert_eq!(b.key(F4, print, true, none()), Outcome::forward(None));
+        assert_eq!(b.key(F4, Key::Print, true, none()), Outcome::forward(None));
     }
 
     #[test]
@@ -1607,7 +1621,7 @@ mod tests {
         // screen rather than taking a screenshot.
         for mods in [none(), shift(), alt()] {
             assert_eq!(
-                b.key(PRINT, Key::Command(Command::Screenshot), true, mods),
+                b.key(PRINT, Key::Print, true, mods),
                 Outcome::forward(None),
                 "{mods:?}"
             );
@@ -1615,14 +1629,13 @@ mod tests {
     }
 
     #[test]
-    fn print_with_shift_or_alt_takes_a_screenshot() {
-        let print = Key::Command(Command::Screenshot);
+    fn print_opens_the_overlay_or_takes_a_screenshot() {
         let cases = [
-            (none(), Action::Run(Command::Screenshot)),
-            (shift(), Action::Screenshot(Shot::Screen)),
-            (alt(), Action::Screenshot(Shot::Window)),
-            (ctrl_alt(), Action::Run(Command::Screenshot)),
-            (logo(), Action::Run(Command::Screenshot)),
+            (none(), Some(Action::ScreenshotOverlay)),
+            (shift(), Some(Action::Screenshot(Shot::Screen))),
+            (alt(), Some(Action::Screenshot(Shot::Window))),
+            (ctrl_alt(), None),
+            (logo(), None),
         ];
         let desktop = Bindings::default;
         let overview = || Bindings {
@@ -1640,26 +1653,132 @@ mod tests {
         };
         for mut b in [desktop(), overview(), menu(), dialog()] {
             for (mods, action) in cases {
-                assert_eq!(
-                    b.key(PRINT, print, true, mods),
-                    Outcome::intercept(Some(action)),
-                    "{mods:?} {b:?}"
-                );
-                assert_eq!(b.key(PRINT, print, false, mods), Outcome::intercept(None));
+                let outcome = b.key(PRINT, Key::Print, true, mods);
+                assert_eq!(outcome.action, action, "{mods:?} {b:?}");
+                assert!(action.is_none() || !outcome.forward, "{mods:?} {b:?}");
+                b.key(PRINT, Key::Print, false, mods);
             }
         }
+        // With other modifiers it is the window's.
+        assert!(desktop().key(PRINT, Key::Print, true, logo()).forward);
         assert!(!Action::Screenshot(Shot::Screen).repeats());
+        assert!(!Action::ScreenshotOverlay.repeats());
     }
 
     #[test]
-    fn only_plain_print_runs_an_outside_command() {
-        let print = Key::Command(Command::Screenshot);
-        assert_eq!(print.outside_command(none()), Some(Command::Screenshot));
-        assert_eq!(print.outside_command(shift()), None);
-        assert_eq!(print.outside_command(alt()), None);
+    fn super_shift_s_selects_an_area() {
+        let super_shift = Mods {
+            shift: true,
+            ..logo()
+        };
+        for overview in [false, true] {
+            let mut b = Bindings {
+                overview,
+                ..Bindings::default()
+            };
+            assert_eq!(
+                b.key(S, Key::Char('s'), true, super_shift),
+                Outcome::intercept(Some(Action::ScreenshotOverlay))
+            );
+            b.key(S, Key::Char('s'), false, super_shift);
+            assert_eq!(b.key(S, Key::Char('s'), true, logo()).action, None);
+        }
+    }
+
+    fn screenshot() -> Bindings {
+        Bindings {
+            screenshot: true,
+            ..Bindings::default()
+        }
+    }
+
+    #[test]
+    fn the_screenshot_overlay_takes_every_key() {
+        let mut b = Bindings {
+            inhibited: true,
+            ..screenshot()
+        };
+        let cases = [
+            (RETURN, Key::Return, none(), Some(Action::ScreenshotConfirm)),
+            (SPACE, Key::Space, none(), Some(Action::ScreenshotConfirm)),
+            (ESCAPE, Key::Escape, none(), Some(Action::ScreenshotCancel)),
+            (A, Key::Char('a'), none(), None),
+            (RETURN, Key::Return, logo(), None),
+            (Q, Key::Char('q'), logo(), None),
+            (TAB, Key::Tab, alt(), None),
+            (PRINT, Key::Print, none(), None),
+            (BACKSPACE, Key::Backspace, ctrl_alt(), Some(Action::Quit)),
+            (F2, Key::SwitchVt(2), ctrl_alt(), Some(Action::SwitchVt(2))),
+            (
+                VOLUME_UP,
+                Key::Command(Command::VolumeUp),
+                none(),
+                Some(Action::Run(Command::VolumeUp)),
+            ),
+        ];
+        for (keycode, key, mods, action) in cases {
+            assert_eq!(
+                b.key(keycode, key, true, mods),
+                Outcome::intercept(action),
+                "{key:?} {mods:?}"
+            );
+            assert_eq!(b.key(keycode, key, false, mods), Outcome::intercept(None));
+        }
+    }
+
+    #[test]
+    fn super_tap_in_the_screenshot_overlay_does_not_open_the_overview() {
+        let mut b = screenshot();
+        b.key(SUPER, Key::Super, true, logo());
+        assert_eq!(
+            b.key(SUPER, Key::Super, false, none()),
+            Outcome::intercept(None)
+        );
+    }
+
+    #[test]
+    fn the_lock_and_the_dialog_come_before_the_screenshot_overlay() {
+        let mut b = Bindings {
+            locked: true,
+            ..screenshot()
+        };
+        assert_eq!(
+            b.key(RETURN, Key::Return, true, none()),
+            Outcome::forward(None)
+        );
+        let mut b = Bindings {
+            dialog: true,
+            ..screenshot()
+        };
+        assert_eq!(
+            b.key(RETURN, Key::Return, true, none()).action,
+            Some(Action::DialogPress)
+        );
+    }
+
+    #[test]
+    fn space_types_in_the_overview_and_the_window() {
+        let mut b = Bindings {
+            overview: true,
+            ..Bindings::default()
+        };
+        assert_eq!(
+            b.key(SPACE, Key::Space, true, none()),
+            Outcome::intercept(Some(Action::OverviewType))
+        );
+        let mut b = Bindings::default();
+        assert_eq!(
+            b.key(SPACE, Key::Space, true, none()),
+            Outcome::forward(None)
+        );
+    }
+
+    #[test]
+    fn only_command_keys_run_an_outside_command() {
         let volume = Key::Command(Command::VolumeUp);
-        assert_eq!(volume.outside_command(shift()), Some(Command::VolumeUp));
-        assert_eq!(Key::Return.outside_command(none()), None);
+        assert_eq!(volume.outside_command(), Some(Command::VolumeUp));
+        assert_eq!(Key::Print.outside_command(), None);
+        assert_eq!(Key::Return.outside_command(), None);
     }
 
     #[test]

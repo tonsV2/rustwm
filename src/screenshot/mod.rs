@@ -1,13 +1,17 @@
-//! Screenshots rustwm takes itself: Shift+Print saves the output under the
-//! pointer, Alt+Print the focused window. Each is saved as a PNG file,
-//! copied to the clipboard and announced with a notification.
+//! Screenshots rustwm takes itself: Print opens an overlay to select an area
+//! in (`overlay.rs`), Shift+Print saves the output under the pointer and
+//! Alt+Print the focused window. Each is saved as a PNG file, copied to the
+//! clipboard and announced with a notification.
 //!
 //! The picture is drawn on the event loop (`crate::handlers::capture`).
 //! Encoding and writing it take long enough to drop frames, so a thread of
 //! their own does that and reports back through a channel.
 
 mod clipboard;
+mod draw;
 mod file;
+mod machine;
+mod overlay;
 
 use std::{
     path::PathBuf,
@@ -17,6 +21,7 @@ use std::{
 
 use anyhow::Context;
 use chrono::{Local, NaiveDateTime};
+use fontdue::Font;
 use resvg::tiny_skia::{IntSize, Pixmap};
 use smithay::{
     reexports::calloop::{LoopHandle, channel},
@@ -24,11 +29,16 @@ use smithay::{
 };
 use tracing::{info, warn};
 
-pub use self::clipboard::{PNG_MIME, send_png};
+pub use self::{
+    clipboard::{PNG_MIME, send_png},
+    overlay::OverlayState,
+};
+use self::{machine::Remembered, overlay::Overlay};
 use crate::{
     capture::{self, Subject},
     commands::{self, Helpers},
     focus::WindowId,
+    layout::Rect,
     state::State,
 };
 
@@ -55,16 +65,36 @@ pub struct Image {
 
 impl Image {
     fn into_png(mut self) -> anyhow::Result<Vec<u8>> {
-        // A client can draw translucent pixels it declared opaque. The
-        // screen ignores their alpha, so the file must too.
-        let (pixels, _) = self.pixels.as_chunks_mut::<4>();
-        for [_, _, _, alpha] in pixels {
-            *alpha = u8::MAX;
-        }
+        self.make_opaque();
         let size = IntSize::from_wh(self.width, self.height).context("the picture is empty")?;
         let pixmap =
             Pixmap::from_vec(self.pixels, size).context("the picture has the wrong size")?;
         pixmap.encode_png().context("cannot encode the picture")
+    }
+
+    /// A client can draw translucent pixels it declared opaque. The screen
+    /// ignores their alpha, so a picture of it must too.
+    fn make_opaque(&mut self) {
+        let (pixels, _) = self.pixels.as_chunks_mut::<4>();
+        for [_, _, _, alpha] in pixels {
+            *alpha = u8::MAX;
+        }
+    }
+
+    /// The pixels in `rect`, which must lie inside the picture.
+    fn crop(&self, rect: Rect) -> Image {
+        let row = rect.width as usize * 4;
+        let stride = self.width as usize * 4;
+        let first = rect.y as usize * stride + rect.x as usize * 4;
+        let pixels = (0..rect.height as usize)
+            .flat_map(|y| &self.pixels[first + y * stride..][..row])
+            .copied()
+            .collect();
+        Image {
+            width: rect.width as u32,
+            height: rect.height as u32,
+            pixels,
+        }
     }
 }
 
@@ -87,6 +117,11 @@ struct Saved {
 pub struct Screenshots {
     jobs: mpsc::Sender<Job>,
     notifications: Helpers,
+    overlay: Option<Overlay>,
+    remembered: Option<Remembered>,
+    /// The overlay's, loaded on first use; the inner `None` means no font was
+    /// found.
+    font: Option<Option<Font>>,
 }
 
 impl Screenshots {
@@ -115,6 +150,9 @@ impl Screenshots {
         Ok(Self {
             jobs,
             notifications: Helpers::default(),
+            overlay: None,
+            remembered: None,
+            font: None,
         })
     }
 }
@@ -170,14 +208,13 @@ impl State {
     }
 
     fn screenshot(&mut self, subject: Subject<'_>) {
-        let image = match self.capture_image(subject, false) {
-            Ok(image) => image,
-            Err(err) => {
-                warn!(?err, "screenshot failed");
-                self.screenshot_not_taken(&err.to_string());
-                return;
-            }
-        };
+        match self.capture_image(subject, false) {
+            Ok(image) => self.save_screenshot(image),
+            Err(err) => self.screenshot_failed(&err),
+        }
+    }
+
+    fn save_screenshot(&self, image: Image) {
         let job = Job {
             image,
             taken: Local::now().naive_local(),
@@ -186,6 +223,11 @@ impl State {
         if self.screenshots.jobs.send(job).is_err() {
             warn!("screenshot failed: its thread is gone");
         }
+    }
+
+    fn screenshot_failed(&self, err: &anyhow::Error) {
+        warn!(?err, "screenshot failed");
+        self.screenshot_not_taken(&err.to_string());
     }
 
     fn screenshot_not_taken(&self, reason: &str) {
@@ -238,6 +280,20 @@ mod tests {
         let decoded = Pixmap::decode_png(&png).unwrap();
         assert_eq!((decoded.width(), decoded.height()), (2, 1));
         assert_eq!(decoded.data(), [200, 100, 50, 255, 1, 2, 3, 255]);
+    }
+
+    #[test]
+    fn crop_takes_the_rows_of_the_area() {
+        let pixels: Vec<u8> = (0..4 * 3).flat_map(|i| [i; 4]).collect();
+        let image = Image {
+            width: 4,
+            height: 3,
+            pixels,
+        };
+        let cropped = image.crop(Rect::new(1, 1, 2, 2));
+        assert_eq!((cropped.width, cropped.height), (2, 2));
+        let expected: Vec<u8> = [5, 6, 9, 10].into_iter().flat_map(|i| [i; 4]).collect();
+        assert_eq!(cropped.pixels, expected);
     }
 
     #[test]

@@ -45,9 +45,6 @@ volume_up = "rustwm-volume up 5"
 volume_down = "rustwm-volume down 5"
 volume_mute = "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"
 mic_mute = "wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle"
-# Print saves the whole screen, Super+Shift+s a selected area.
-screenshot = "mkdir -p ~/Pictures/Screenshots && grim ~/Pictures/Screenshots/Screenshot-$(date +%Y-%m-%d-%H%M%S).png"
-screenshot_area = 'area="$(slurp)" && mkdir -p ~/Pictures/Screenshots && grim -g "$area" ~/Pictures/Screenshots/Screenshot-$(date +%Y-%m-%d-%H%M%S).png'
 # Super key commands. An empty string leaves the key to the focused app.
 # rustwm-terminal (next to rustwm-session) picks xdg-terminal-exec, the first
 # entry of ~/.config/xdg-terminals.list, or foot.
@@ -58,7 +55,7 @@ browser = 'gtk-launch "$(xdg-settings get default-web-browser)"'
 lock = "swaylock -f -c 000000 --indicator-idle-visible"
 
 [screenshot]
-# Where Shift+Print (the screen) and Alt+Print (the focused window) save screenshots; created if missing. `~` or `$HOME` at the start is your home directory. Without this line it is Screenshots in the pictures directory (`xdg-user-dir PICTURES`).
+# Where Print (a selected area), Shift+Print (the screen) and Alt+Print (the focused window) save screenshots; created if missing. `~` or `$HOME` at the start is your home directory. Without this line it is Screenshots in the pictures directory (`xdg-user-dir PICTURES`).
 # directory = "~/Pictures/Screenshots"
 
 [switcher]

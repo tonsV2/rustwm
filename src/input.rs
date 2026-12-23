@@ -9,7 +9,7 @@ use smithay::{
     },
     desktop::layer_map_for_output,
     input::{
-        keyboard::{FilterResult, Keycode, Keysym, KeysymHandle},
+        keyboard::{FilterResult, KeyboardTarget, Keycode, Keysym, KeysymHandle},
         pointer::{AxisFrame, ButtonEvent, MotionEvent, RelativeMotionEvent},
     },
     reexports::calloop::timer::{TimeoutAction, Timer},
@@ -209,7 +209,8 @@ impl State {
         // reflects it: on Super's release, `logo` is false.
         let mut action = None;
         let mut typed = None;
-        keyboard.input::<(), _>(
+        let mods_before = keyboard.modifier_state();
+        let intercepted = keyboard.input::<(), _>(
             self,
             keycode,
             key_state,
@@ -226,13 +227,13 @@ impl State {
                 let key = match classify_with_shift(&handle) {
                     // An empty command leaves the key to the client.
                     key if key
-                        .outside_command(mods)
+                        .outside_command()
                         .is_some_and(|command| commands.get(command).is_empty()) =>
                     {
                         Key::Other
                     }
-                    key if App::for_key(key, mods.shift)
-                        .is_some_and(|app| commands.app(app).is_empty()) =>
+                    key if mods.logo
+                        && App::for_key(key).is_some_and(|app| commands.app(app).is_empty()) =>
                     {
                         Key::Other
                     }
@@ -246,6 +247,7 @@ impl State {
                 state.bindings.overview = state.overview.open;
                 state.bindings.overview_text = state.overview.has_text();
                 state.bindings.dialog = state.end_session.is_modal();
+                state.bindings.screenshot = state.screenshot_overlay_open();
                 state.bindings.inhibited = inhibited;
                 state.bindings.has_inhibitor = has_inhibitor;
                 let outcome = if swallow && pressed {
@@ -264,6 +266,19 @@ impl State {
                 }
             },
         );
+
+        // Smithay keeps an intercepted key's modifiers from the client too.
+        // The client has to know them, or a Shift pressed in the screenshot
+        // overlay and still held when it closes would do nothing in the
+        // window, and one released there would stay down.
+        let mods = keyboard.modifier_state();
+        if intercepted.is_some()
+            && mods != mods_before
+            && let Some(focus) = keyboard.current_focus()
+        {
+            let seat = self.seat.clone();
+            KeyboardTarget::modifiers(&focus, &seat, self, mods, serial);
+        }
 
         if let Some(action) = action {
             self.perform(action, typed);
@@ -351,6 +366,9 @@ impl State {
                     self.screenshot_window(id);
                 }
             }
+            Action::ScreenshotOverlay => self.open_screenshot_overlay(),
+            Action::ScreenshotConfirm => self.screenshot_overlay_confirm(),
+            Action::ScreenshotCancel => self.screenshot_overlay_cancel(),
             Action::Spawn(app) => {
                 // As if the overview had not been open.
                 self.close_overview();
@@ -520,6 +538,11 @@ impl State {
                 self.confine(held, pointer.current_location(), pos),
                 Some(held.focus()),
             ),
+            None if self.screenshot_overlay_open() => {
+                self.end_session_pointer_moved(pos);
+                self.screenshot_overlay_pointer_moved(pos);
+                (pos, self.surface_under(pos))
+            }
             None => {
                 self.panel_pointer_moved(pos);
                 self.end_session_pointer_moved(pos);
@@ -552,6 +575,7 @@ impl State {
         let serial = SERIAL_COUNTER.next_serial();
 
         if state == ButtonState::Released && self.suppressed_buttons.remove(&button) {
+            self.screenshot_overlay_released(pointer.current_location(), button);
             return;
         }
         if state == ButtonState::Pressed {
@@ -560,6 +584,7 @@ impl State {
             self.suppressed_buttons.remove(&button);
             self.bindings.pointer_button();
             if self.end_session_click(pointer.current_location())
+                || self.screenshot_overlay_click(pointer.current_location(), button)
                 || self.overview_click(pointer.current_location(), button)
                 || self.switcher_click(pointer.current_location())
             {
@@ -632,8 +657,8 @@ impl State {
         } else {
             vertical
         };
-        // Nothing behind the dialog scrolls.
-        if self.end_session.is_modal() {
+        // Nothing behind the dialog or the screenshot overlay scrolls.
+        if self.end_session.is_modal() || self.screenshot_overlay_open() {
             return;
         }
         if self.switcher_scroll(pointer.current_location(), delta) {
@@ -738,6 +763,7 @@ fn classify(sym: Keysym) -> Key {
         Keysym::End | Keysym::KP_End => Key::End,
         Keysym::F4 => Key::F4,
         Keysym::Return | Keysym::KP_Enter => Key::Return,
+        Keysym::space => Key::Space,
         // Letters as lowercase, so Caps Lock makes no difference.
         sym if (Keysym::a.raw()..=Keysym::z.raw()).contains(&sym.raw()) => {
             Key::Char(sym.raw() as u8 as char)
@@ -755,7 +781,7 @@ fn classify(sym: Keysym) -> Key {
         Keysym::XF86_AudioMute => Key::Command(Command::VolumeMute),
         Keysym::XF86_AudioMicMute => Key::Command(Command::MicMute),
         // The standard keymaps turn Alt+Print into SysRq.
-        Keysym::Print | Keysym::Sys_Req => Key::Command(Command::Screenshot),
+        Keysym::Print | Keysym::Sys_Req => Key::Print,
         sym if (Keysym::XF86_Switch_VT_1.raw()..=Keysym::XF86_Switch_VT_12.raw())
             .contains(&sym.raw()) =>
         {

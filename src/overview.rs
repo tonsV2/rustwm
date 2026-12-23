@@ -114,7 +114,7 @@ const THUMB_BACKGROUND: [f32; 4] = [0.0, 0.0, 0.0, 0.5];
 const CLOSE_BACKGROUND: [f32; 4] = [0.22, 0.22, 0.24, 0.95];
 
 /// Linux input event codes for the mouse buttons the overview tells apart.
-const BTN_LEFT: u32 = 0x110;
+pub const BTN_LEFT: u32 = 0x110;
 const BTN_MIDDLE: u32 = 0x112;
 
 /// The overview in `rustwmctl test state`.
@@ -740,13 +740,15 @@ impl State {
         // overview covers it in turn, so the corner can close that.
         let fullscreen =
             !self.overview.open && self.windows.iter().any(|w| w.fullscreen && w.on_screen());
-        // The dialog holds the corner back too. The visit was still used up
-        // above, so the corner does not fire the moment the dialog closes.
+        // The dialog and the screenshot overlay hold the corner back too. The
+        // visit was still used up above, so the corner does not fire the
+        // moment they close.
         if !self.config.overview.hot_corner
             || button_held
             || fullscreen
             || self.is_locked()
             || self.end_session.is_modal()
+            || self.screenshot_overlay_open()
         {
             return;
         }

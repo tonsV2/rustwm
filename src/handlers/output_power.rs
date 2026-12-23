@@ -57,6 +57,7 @@ impl State {
             // nothing of it may be clicked until it is drawn again.
             self.end_session_interrupted(crate::end_session::Interruption::ScreenOff);
             self.end_session.forget_drawn();
+            self.cancel_screenshot_overlay();
         }
         let mode = if on { Mode::On } else { Mode::Off };
         for (control, _) in self
