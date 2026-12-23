@@ -83,6 +83,40 @@ fn a_rejected_value_leaves_the_file_alone() {
 }
 
 #[test]
+fn a_keyboard_that_does_not_exist_is_rejected() {
+    let home = temp_home("keyboard");
+    let dir = home.join("config").join("rustwm");
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("config.toml");
+    let set = |key: &str, value: &str| rustwm(&home, &["config", "set", key, value]);
+    let text = "[keyboard]\nlayout = \"us,dk\"\n";
+    fs::write(&file, text).unwrap();
+
+    for (key, value) in [
+        ("keyboard.layout", "\"nowhere\""),
+        ("keyboard.layout", "\"us,nowhere\""),
+        ("keyboard.variant", "\"nothing\""),
+    ] {
+        let output = set(key, value);
+        assert_eq!(output.status.code(), Some(1), "{key} = {value}");
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(error.lines().count(), 1, "{error}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), text);
+    }
+
+    // Two mistakes in the file can be corrected one after the other.
+    fs::write(
+        &file,
+        "[keyboard]\nlayout = \"nowhere\"\nvariant = \"nothing\"\n",
+    )
+    .unwrap();
+    assert!(set("keyboard.layout", "\"dk\"").status.success());
+    assert!(set("keyboard.variant", "\"nodeadkeys\"").status.success());
+    assert!(!set("keyboard.variant", "\"nothing\"").status.success());
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
 fn unknown_commands_print_the_usage() {
     let home = temp_home("usage");
     for args in [&["config"][..], &["config", "set", "x"], &["--bogus"]] {

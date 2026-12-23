@@ -1,0 +1,538 @@
+#!/usr/bin/env python3
+"""The settings window: changes rustwm's config.toml through `rustwm config`.
+
+Every change is written at once and rustwm applies it when it sees the file
+change. This program knows nothing of TOML files: `rustwm config` edits the
+file, keeps its comments and refuses values rustwm does not accept.
+"""
+
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import gi
+
+gi.require_version("Adw", "1")
+gi.require_version("Gtk", "4.0")
+from gi.repository import Adw, Gio, GLib, Gtk  # noqa: E402
+
+APP_ID = "rustwm.settings"  # StartupWMClass in rustwm-settings.desktop
+WRITE_INTERVAL_MS = 150
+RESTART = "Applies after restarting rustwm"
+
+
+class ConfigError(Exception):
+    pass
+
+
+def rustwm_config(*args):
+    beside = Path(__file__).resolve().with_name("rustwm")
+    program = beside if beside.exists() else shutil.which("rustwm")
+    if not program:
+        raise ConfigError("rustwm is not installed next to this program or on PATH")
+    try:
+        result = subprocess.run([program, "config", *args], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired) as err:
+        raise ConfigError(str(err)) from err
+    if result.returncode != 0:
+        raise ConfigError(result.stderr.strip().removeprefix("rustwm config: "))
+    return result.stdout
+
+
+def toml_literal(value):
+    if isinstance(value, str):
+        return json.dumps(value, ensure_ascii=False)
+    return json.dumps(value)
+
+
+def lookup(settings, key):
+    for name in key.split("."):
+        settings = settings[name]
+    return settings
+
+
+def summary(error):
+    """An error on one line. TOML errors say where on the first line and what on the last, and quote the file between."""
+    lines = str(error).splitlines() or ["unknown error"]
+    return lines[0] if len(lines) == 1 else f"{lines[0]}: {lines[-1]}"
+
+
+def scale_key(in_file, connectors):
+    """The setting that decides the scale: a connected monitor's own, if the file has one."""
+    own = (f"output.monitor.{name}.scale" for name in connectors)
+    return next((key for key in own if key in in_file), "output.scale")
+
+
+class Setting:
+    """A row that shows one setting and writes it when the user changes it."""
+
+    def __init__(self, key, row, note=""):
+        self.key = key
+        self.row = row
+        self.note = note
+        self.shown = None
+        self.dirty = False
+        self.loading = False
+        self.timer = 0
+        self.on_written = lambda: None
+        row.set_use_markup(False)
+        row.set_subtitle(note)
+
+    def value(self):
+        raise NotImplementedError
+
+    def show(self, value):
+        raise NotImplementedError
+
+    def load(self, settings, in_file):
+        self.show(lookup(settings, self.key))
+
+    def refresh(self, settings, in_file):
+        if self.dirty:
+            return
+        self.loading = True
+        self.load(settings, in_file)
+        self.shown = self.value()
+        self.loading = False
+
+    def write(self):
+        rustwm_config("set", self.key, toml_literal(self.value()))
+
+    def touched(self, *_):
+        if not self.loading:
+            self.dirty = self.value() != self.shown
+
+    def changed(self, *_):
+        self.touched()
+        self.commit()
+
+    def changed_often(self, *_):
+        """Writes a few times a second while a control moves, not at every step."""
+        self.touched()
+        if self.dirty and not self.timer:
+            self.timer = GLib.timeout_add(WRITE_INTERVAL_MS, self.commit)
+
+    def commit(self):
+        """Writes the control's value, if the user changed it; the window then shows what the file has."""
+        if self.timer:
+            GLib.source_remove(self.timer)
+            self.timer = 0
+        if self.dirty:
+            self.dirty = False
+            try:
+                self.write()
+                self.show_error("")
+            except ConfigError as err:
+                self.show_error(f"Not changed: {summary(err)}")
+            self.on_written()
+        return GLib.SOURCE_REMOVE
+
+    def flush(self):
+        """Commits what is still waiting when the window closes. False if it was refused."""
+        if not self.dirty:
+            return True
+        self.commit()
+        return not self.row.has_css_class("error")
+
+    def show_error(self, error):
+        self.row.set_subtitle(error or self.note)
+        if error:
+            self.row.add_css_class("error")
+            self.row.announce(error, Gtk.AccessibleAnnouncementPriority.HIGH)
+        else:
+            self.row.remove_css_class("error")
+
+
+class Switch(Setting):
+    def __init__(self, key, title, note=""):
+        super().__init__(key, Adw.SwitchRow(title=title), note)
+        self.row.connect("notify::active", self.changed)
+
+    def value(self):
+        return self.row.get_active()
+
+    def show(self, value):
+        self.row.set_active(value)
+
+
+class Choice(Setting):
+    def __init__(self, key, title, choices, note=""):
+        """`choices` maps the setting's values to their names."""
+        self.values = list(choices)
+        names = Gtk.StringList.new(list(choices.values()))
+        super().__init__(key, Adw.ComboRow(title=title, model=names), note)
+        self.row.connect("notify::selected", self.changed)
+
+    def value(self):
+        return self.values[self.row.get_selected()]
+
+    def show(self, value):
+        self.row.set_selected(self.values.index(value))
+
+
+class Number(Setting):
+    def __init__(self, key, title, low, high, step, note="", digits=0):
+        self.digits = digits
+        self.adjustment = Gtk.Adjustment(lower=low, upper=high, step_increment=step, page_increment=step * 5)
+        super().__init__(key, self.make_row(title), note)
+        self.adjustment.connect("value-changed", self.changed_often)
+
+    def make_row(self, title):
+        return Adw.SpinRow(title=title, adjustment=self.adjustment, digits=self.digits)
+
+    def value(self):
+        value = self.adjustment.get_value()
+        return round(value, self.digits) if self.digits else round(value)
+
+    def show(self, value):
+        # A value written by hand may be outside the range offered here.
+        self.adjustment.set_lower(min(value, self.adjustment.get_lower()))
+        self.adjustment.set_upper(max(value, self.adjustment.get_upper()))
+        self.adjustment.set_value(value)
+
+    def flush(self):
+        self.row.update()
+        return super().flush()
+
+
+class Slider(Number):
+    def make_row(self, title):
+        scale = Gtk.Scale(
+            adjustment=self.adjustment,
+            digits=self.digits,
+            draw_value=True,
+            value_pos=Gtk.PositionType.LEFT,
+            width_request=200,
+            valign=Gtk.Align.CENTER,
+        )
+        scale.update_property([Gtk.AccessibleProperty.LABEL], [title])
+        row = Adw.ActionRow(title=title)
+        row.add_suffix(scale)
+        return row
+
+    def flush(self):
+        return Setting.flush(self)
+
+
+class Text(Setting):
+    """Written on Enter or when the entry loses the focus. With `placeholder`, an empty entry means the setting is not in the file."""
+
+    def __init__(self, key, title, note="", placeholder=None):
+        self.optional = placeholder is not None
+        self.entry = Gtk.Entry(
+            placeholder_text=placeholder,
+            width_chars=12,
+            max_width_chars=24,
+            valign=Gtk.Align.CENTER,
+        )
+        self.entry.update_property([Gtk.AccessibleProperty.LABEL], [title])
+        super().__init__(key, Adw.ActionRow(title=title), note)
+        self.row.add_suffix(self.entry)
+        self.row.set_activatable_widget(self.entry)
+        self.entry.connect("changed", self.touched)
+        self.entry.connect("activate", lambda *_: self.commit())
+        focus = Gtk.EventControllerFocus()
+        focus.connect("leave", lambda *_: self.commit())
+        self.entry.add_controller(focus)
+
+    def value(self):
+        return self.entry.get_text()
+
+    def show(self, value):
+        if self.value() != (value or ""):
+            self.entry.set_text(value or "")
+
+    def write(self):
+        if self.optional and not self.value():
+            rustwm_config("unset", self.key)
+        else:
+            super().write()
+
+
+def connectors(widget):
+    return [monitor.get_connector() for monitor in widget.get_display().get_monitors()]
+
+
+def current_scale(widget):
+    native = widget.get_native()
+    surface = native.get_surface() if native else None
+    return round(surface.get_scale(), 2) if surface else 1.0
+
+
+class AutomaticScale(Switch):
+    def __init__(self):
+        super().__init__("output.scale", "Automatic scale", "From the monitor's pixel density")
+        self.in_file = []
+
+    def load(self, settings, in_file):
+        self.in_file = in_file
+        self.show(scale_key(in_file, connectors(self.row)) not in in_file)
+
+    def write(self):
+        if self.value():
+            own = scale_key(self.in_file, connectors(self.row))
+            for key in {own, "output.scale"}:
+                rustwm_config("unset", key)
+        else:
+            rustwm_config("set", self.key, toml_literal(current_scale(self.row)))
+
+
+class Scale(Number):
+    def __init__(self):
+        super().__init__("output.scale", "Scale", 1, 4, 0.25, digits=2)
+
+    def load(self, settings, in_file):
+        self.key = scale_key(in_file, connectors(self.row))
+        automatic = self.key not in in_file
+        self.row.set_sensitive(not automatic)
+        self.show(current_scale(self.row) if automatic else lookup(settings, self.key))
+
+
+def pages():
+    """The window's pages: name, icon and groups of settings."""
+    return [
+        (
+            "Display",
+            "video-display-symbolic",
+            {
+                "": [AutomaticScale(), Scale()],
+                "Night light": [
+                    Switch("night_light.enabled", "Warm the screen at night"),
+                    Number(
+                        "night_light.temperature",
+                        "Temperature",
+                        1000,
+                        6500,
+                        100,
+                        "In Kelvin; lower is warmer",
+                    ),
+                    Text("night_light.from", "From", "HH:MM, for the fixed schedule"),
+                    Text("night_light.to", "To", "HH:MM, for the fixed schedule"),
+                ],
+            },
+        ),
+        (
+            "Mouse",
+            "input-mouse-symbolic",
+            {
+                "": [Slider("input.pointer_speed", "Pointer speed", -1, 1, 0.05, digits=2)],
+                "Touchpad": [
+                    Switch("input.natural_scroll", "Natural scrolling", "Content follows the fingers"),
+                    Switch("input.tap_to_click", "Tap to click"),
+                    Choice(
+                        "input.click_method",
+                        "Right click",
+                        {"fingers": "Two fingers", "areas": "Bottom right corner"},
+                    ),
+                ],
+            },
+        ),
+        (
+            "Keyboard",
+            "input-keyboard-symbolic",
+            {
+                "": [
+                    Text(
+                        "keyboard.layout",
+                        "Layout",
+                        "Such as us or us,dk",
+                        placeholder="System keyboard",
+                    ),
+                    Text(
+                        "keyboard.variant",
+                        "Variant",
+                        "One for each layout, such as nodeadkeys",
+                        placeholder="",
+                    ),
+                    Text("keyboard.options", "Options", "Such as caps:escape", placeholder=""),
+                ],
+                "Repeat": [
+                    Number(
+                        "keyboard.repeat_delay",
+                        "Delay",
+                        100,
+                        2000,
+                        50,
+                        "Milliseconds before a held key repeats",
+                    ),
+                    Number("keyboard.repeat_rate", "Rate", 1, 100, 1, "Repeats per second"),
+                ],
+            },
+        ),
+        (
+            "Panel",
+            "view-dual-symbolic",
+            {
+                "": [
+                    Choice("panel.position", "Position", {"top": "Top", "bottom": "Bottom"}, RESTART),
+                    Choice(
+                        "panel.mode",
+                        "Show",
+                        {"auto-hide": "At the screen edge", "always": "Always"},
+                        RESTART,
+                    ),
+                    Text("panel.command", "Command", f"Empty for no panel. {RESTART}"),
+                ],
+                "Hiding": [
+                    Number(
+                        "panel.hide_delay_ms",
+                        "Hide delay",
+                        0,
+                        10000,
+                        100,
+                        "Milliseconds after the pointer leaves",
+                    ),
+                    Number("panel.slide_in_ms", "Slide in", 0, 2000, 50, "Milliseconds"),
+                    Number("panel.slide_out_ms", "Slide out", 0, 2000, 50, "Milliseconds"),
+                ],
+            },
+        ),
+        (
+            "General",
+            "preferences-system-symbolic",
+            {
+                "": [
+                    Switch(
+                        "osd.enabled",
+                        "On-screen display",
+                        "Show the level after a brightness or volume key",
+                    ),
+                    Switch(
+                        "overview.hot_corner",
+                        "Hot corner",
+                        "The top left corner opens the overview",
+                    ),
+                    Switch("switcher.wrap", "Alt+Tab on several rows", "Show every window at once"),
+                    Number("lock.fade_ms", "Fade before locking", 0, 60000, 1000, "Milliseconds"),
+                    Text(
+                        "screenshot.directory",
+                        "Screenshot folder",
+                        placeholder="~/Pictures/Screenshots",
+                    ),
+                ],
+            },
+        ),
+    ]
+
+
+class Window(Adw.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title="rustwm Settings", default_width=760, default_height=620)
+        self.set_size_request(360, 300)
+        self.settings = []
+        self.reload_timer = 0
+
+        views = Adw.ViewStack()
+        for name, icon, groups in pages():
+            views.add_titled_with_icon(self.make_page(groups), name, name, icon)
+        last_page = views.get_child_by_name("General")
+        last_page.add(self.make_file_group())
+
+        self.problem = Adw.StatusPage(icon_name="dialog-warning-symbolic", title="config.toml cannot be used")
+        self.problem.set_child(self.make_open_button(["pill"], Gtk.Align.CENTER))
+        self.stack = Gtk.Stack()
+        self.stack.add_named(views, "settings")
+        self.stack.add_named(self.problem, "problem")
+
+        title = Adw.ViewSwitcher(stack=views, policy=Adw.ViewSwitcherPolicy.WIDE)
+        header = Adw.HeaderBar(title_widget=title)
+        bar = Adw.ViewSwitcherBar(stack=views)
+        toolbar = Adw.ToolbarView(content=self.stack)
+        toolbar.add_top_bar(header)
+        toolbar.add_bottom_bar(bar)
+        self.set_content(toolbar)
+        narrow = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 700sp"))
+        narrow.add_setter(header, "title-widget", Adw.WindowTitle(title="rustwm Settings"))
+        narrow.add_setter(bar, "reveal", True)
+        self.add_breakpoint(narrow)
+
+        self.connect("close-request", self.on_close)
+        self.connect("realize", self.on_realize)
+        self.refresh()
+        self.watch_file()
+
+    def make_page(self, groups):
+        page = Adw.PreferencesPage()
+        for title, settings in groups.items():
+            group = Adw.PreferencesGroup(title=title)
+            for setting in settings:
+                setting.on_written = self.refresh
+                group.add(setting.row)
+                self.settings.append(setting)
+            page.add(group)
+        return page
+
+    def make_file_group(self):
+        group = Adw.PreferencesGroup()
+        row = Adw.ActionRow(
+            title="Other settings",
+            subtitle="Key commands, monitor positions and more are in config.toml. [autostart] and the notifications and battery commands apply after restarting rustwm.",
+        )
+        row.add_suffix(self.make_open_button([], Gtk.Align.END))
+        group.add(row)
+        return group
+
+    def make_open_button(self, css_classes, halign):
+        button = Gtk.Button(label="Open File", css_classes=css_classes, halign=halign, valign=Gtk.Align.CENTER)
+        button.connect("clicked", self.open_file)
+        return button
+
+    def open_file(self, _button):
+        try:
+            path = Path(rustwm_config("path").strip())
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+            Gio.Subprocess.new(["xdg-open", str(path)], Gio.SubprocessFlags.NONE)
+        except (ConfigError, OSError, GLib.Error) as err:
+            dialog = Adw.AlertDialog(heading="Cannot open config.toml", body=str(err))
+            dialog.add_response("close", "Close")
+            dialog.present(self)
+
+    def refresh(self, *_):
+        try:
+            config = json.loads(rustwm_config("get", "--json"))
+        except ConfigError as err:
+            self.problem.set_description(GLib.markup_escape_text(summary(err)))
+            self.stack.set_visible_child_name("problem")
+            return
+        for setting in self.settings:
+            setting.refresh(config["settings"], config["in_file"])
+        self.stack.set_visible_child_name("settings")
+
+    def watch_file(self):
+        try:
+            path = rustwm_config("path").strip()
+        except ConfigError:
+            return
+        self.monitor = Gio.File.new_for_path(path).monitor_file(Gio.FileMonitorFlags.NONE)
+        self.monitor.connect("changed", self.on_file_changed)
+
+    def on_file_changed(self, *_):
+        """A save comes as several events; one refresh follows them."""
+        if not self.reload_timer:
+            self.reload_timer = GLib.timeout_add(100, self.reload)
+
+    def reload(self):
+        self.reload_timer = 0
+        self.refresh()
+        return GLib.SOURCE_REMOVE
+
+    def on_realize(self, *_):
+        self.get_surface().connect("notify::scale", self.refresh)
+
+    def on_close(self, *_):
+        """Stays open to show the error when the last change is refused."""
+        saved = [setting.flush() for setting in self.settings]
+        return not all(saved)
+
+
+def main():
+    app = Adw.Application(application_id=APP_ID)
+    app.connect("activate", lambda app: (app.get_active_window() or Window(app)).present())
+    return app.run(sys.argv)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

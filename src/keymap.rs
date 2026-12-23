@@ -5,6 +5,8 @@
 
 use std::{env, fs};
 
+use smithay::input::keyboard::xkb;
+
 use crate::config::KeyboardConfig;
 
 /// XKB rule names. An empty field lets libxkbcommon fill it in from its
@@ -24,6 +26,23 @@ const XORG_KEYBOARD: &str = "/etc/X11/xorg.conf.d/00-keyboard.conf";
 
 pub fn resolve(config: &KeyboardConfig) -> Names {
     resolve_with(config, |name| env::var(name).ok(), system_names)
+}
+
+/// Whether libxkbcommon finds a keymap for `names`.
+pub fn exists(names: &Names) -> bool {
+    let mut context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+    context.set_log_level(xkb::LogLevel::Critical);
+    let options = (!names.options.is_empty()).then(|| names.options.clone());
+    xkb::Keymap::new_from_names(
+        &context,
+        "",
+        &names.model,
+        &names.layout,
+        &names.variant,
+        options,
+        xkb::KEYMAP_COMPILE_NO_FLAGS,
+    )
+    .is_some()
 }
 
 fn resolve_with(

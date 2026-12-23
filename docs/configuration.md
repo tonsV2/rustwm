@@ -44,6 +44,14 @@ Settings live in `~/.config/rustwm/config.toml`. Copy [resources/config.toml](..
 
 The sunset schedule needs no network or location service: the sun's position is worked out from the clock and `latitude` and `longitude`. The screen starts warming when the sun is 3° above the horizon and is fully warm once it is 6° below, and the same in reverse in the morning. Without a location it falls back to `from` and `to`, with a warning in the log. Near the poles in summer or winter the night light stays off or on all day.
 
+## Settings window
+
+"rustwm Settings" in the overview (`rustwm-settings`) changes the output scale, night light, mouse and touchpad, keyboard, panel, on-screen display and a few more settings as you move the controls. Settings that apply after a restart say so. A value rustwm does not accept is not written: the control goes back to the value in the file and the reason shows beside it. Changes made to `config.toml` elsewhere show up in the window, and everything it does not manage, comments included, stays as it is.
+
+The scale is the connected monitor's own (`output.monitor.<name>.scale`) if the file sets one, and `output.scale` otherwise; "Automatic scale" removes both. Monitor positions, commands, `[autostart]` and the night light's schedule and location are only in the file.
+
+The window needs `python3-gobject`, `gtk4` and `libadwaita`.
+
 ## From the command line
 
 `rustwm` with arguments changes `config.toml` instead of starting the compositor, for scripts and settings programs:
@@ -62,7 +70,7 @@ Commands run with `sh -c`, so quoting, `&&` and `$HOME` work as in a terminal. A
 
 `resources/rustwm-volume` scales every channel of the default speaker by the same factor, so a left/right balance set in the sound settings survives the volume keys (`wpctl set-volume` would set all channels to one level). It stops one step above silence and mutes there instead, since at 0% the balance is lost. `rustwm-session` puts the directory holding it on `PATH`.
 
-Each keyboard field without a setting comes from its `XKB_DEFAULT_*` variable, or else from the system keyboard (`localectl set-x11-keymap dk`, also chosen during installation). A layout that does not exist is logged and replaced by `us`.
+Each keyboard field without a setting comes from its `XKB_DEFAULT_*` variable, or else from the system keyboard (`localectl set-x11-keymap dk`, also chosen during installation). A layout that does not exist is refused by `rustwm config set`; written in the file by hand, it is logged and replaced by `us` at startup, or by the layout in use when the file is saved while rustwm runs.
 
 ## Default apps
 
@@ -75,7 +83,7 @@ ln -s /usr/share/applications/gnome-mimeapps.list ~/.local/share/applications/ru
 
 Choices you made yourself in `~/.config/mimeapps.list` (Open With → Set as default) still come first.
 
-GNOME Settings starts from the overview, and its Sound, Bluetooth, Wi-Fi and similar panels work. The Bluetooth panel and the airplane mode switches need `gsd-rfkill` from gnome-settings-daemon, which GNOME only starts in its own session, so rustwm starts it and stops it on exit; without gnome-settings-daemon installed, Settings shows no Bluetooth panel. Its display, mouse and keyboard panels configure GNOME's compositor, not rustwm; use `config.toml` for those. Settings that apps read themselves (dark style, fonts, text size) are stored in dconf and apply from either.
+GNOME Settings starts from the overview, and its Sound, Bluetooth, Wi-Fi and similar panels work. The Bluetooth panel and the airplane mode switches need `gsd-rfkill` from gnome-settings-daemon, which GNOME only starts in its own session, so rustwm starts it and stops it on exit; without gnome-settings-daemon installed, Settings shows no Bluetooth panel. Its display, mouse and keyboard panels configure GNOME's compositor, not rustwm; use rustwm Settings or `config.toml` for those. Settings that apps read themselves (dark style, fonts, text size) are stored in dconf and apply from either.
 
 ## Dark style
 

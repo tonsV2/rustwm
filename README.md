@@ -8,7 +8,7 @@ Every app opens full screen. Snap windows to halves and quarters from the keyboa
 
 ```sh
 sudo dnf install cargo mesa-libEGL-devel libxkbcommon-devel wayland-devel libseat-devel libinput-devel mesa-libgbm-devel libdrm-devel systemd-devel
-sudo dnf install waybar network-manager-applet mako swaylock swayidle wlopm grim slurp xdg-desktop-portal-wlr fuzzel brightnessctl plocate xwayland-satellite upower
+sudo dnf install waybar network-manager-applet mako swaylock swayidle wlopm grim slurp xdg-desktop-portal-wlr fuzzel brightnessctl plocate xwayland-satellite upower python3-gobject gtk4 libadwaita
 make
 sudo make install
 ```
@@ -40,7 +40,7 @@ The brightness and volume keys work too; the volume keys keep your left/right ba
 
 ## Configuration
 
-Copy [resources/config.toml](resources/config.toml) to `~/.config/rustwm/config.toml`. Saving it applies the change right away; `rustwm config set input.natural_scroll true` changes a setting from the command line. See [docs/configuration.md](docs/configuration.md) for every setting.
+Search for "rustwm Settings" in the overview to change the common settings in a window. For everything else, copy [resources/config.toml](resources/config.toml) to `~/.config/rustwm/config.toml`. Saving it applies the change right away; `rustwm config set input.natural_scroll true` changes a setting from the command line. See [docs/configuration.md](docs/configuration.md) for every setting.
 
 ## More
 

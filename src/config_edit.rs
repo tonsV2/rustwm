@@ -16,7 +16,10 @@ use std::{
 use serde::Serialize;
 use toml_edit::{DocumentMut, InlineTable, Item, RawString, Table, TableLike, Value};
 
-use crate::config::Config;
+use crate::{
+    config::{Config, KeyboardConfig},
+    keymap,
+};
 
 /// What `rustwm config get --json` prints.
 #[derive(Debug, Serialize)]
@@ -90,7 +93,7 @@ pub fn set(text: &str, key: &str, value: &str) -> Result<String, String> {
         let mut document = parse_document(text)?;
         let path = with_section_alias(&document, path);
         set_in(document.as_table_mut(), &path, value, false)?;
-        validate(document)
+        validate(text, document)
     })
 }
 
@@ -104,7 +107,7 @@ pub fn unset(text: &str, key: &str) -> Result<String, String> {
         let path = with_section_alias(&document, path);
         remove_in(document.as_table_mut(), &path, false)?;
         drop_bare_sections(&mut document, &path);
-        validate(document)
+        validate(text, document)
     })
 }
 
@@ -299,10 +302,28 @@ fn parse_document(text: &str) -> Result<DocumentMut, String> {
 }
 
 /// The edited file's text, if rustwm accepts it.
-fn validate(document: DocumentMut) -> Result<String, String> {
+fn validate(old: &str, document: DocumentMut) -> Result<String, String> {
     let text = document.to_string();
-    Config::parse(&text).map_err(|err| err.to_string())?;
+    let new = Config::parse(&text).map_err(|err| err.to_string())?;
+    let old = Config::parse(old).unwrap_or_default();
+    if new.keyboard != old.keyboard {
+        check_keymap(&old.keyboard, &new.keyboard)?;
+    }
     Ok(text)
+}
+
+/// Refuses a keyboard layout that does not exist, which rustwm would only
+/// log. If the old one does not exist either, any change is let through, or
+/// a wrong layout and variant could not be corrected one at a time.
+fn check_keymap(old: &KeyboardConfig, new: &KeyboardConfig) -> Result<(), String> {
+    let names = keymap::resolve(new);
+    if keymap::exists(&names) || !keymap::exists(&keymap::resolve(old)) {
+        return Ok(());
+    }
+    Err(format!(
+        "there is no keyboard with layout {:?}, variant {:?} and model {:?}",
+        names.layout, names.variant, names.model
+    ))
 }
 
 fn key_path(key: &str) -> Result<Vec<String>, String> {

@@ -24,6 +24,7 @@ The programs rustwm starts for the panel, locking, notifications and so on are l
 cargo build
 cargo test        # layout, focus history and keybinding logic
 cargo clippy --all-targets
+python3 tests/test_rustwm_settings.py  # the settings window's logic
 ```
 
 ## Running nested
