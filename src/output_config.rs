@@ -8,7 +8,7 @@ use std::{collections::BTreeMap, fmt};
 use smithay::{output::Mode, utils::Transform};
 
 use crate::{
-    config::MAX_POSITION,
+    config::{MAX_POSITION, OutputConfig},
     edid::Identity,
     layout::Rect,
     outputs::{Positions, any_overlap, connected, overlap},
@@ -214,11 +214,28 @@ impl Override {
             self.transform = wanted.transform.or(self.transform);
         }
     }
+}
 
-    /// Goes back to the config file for what it can say.
-    pub fn follow_config(&mut self) {
-        self.position = None;
-        self.scale = None;
+/// Goes back to the config file for what `new` says differently from `old`
+/// about the `connected` outputs: a scale for each on its own, but positions
+/// all together, since those of a tool and those in the file do not have to
+/// start from the same point.
+pub fn follow_config(
+    overrides: &mut Overrides,
+    connected: &[String],
+    old: &OutputConfig,
+    new: &OutputConfig,
+) {
+    let rearranged = connected
+        .iter()
+        .any(|name| old.position_of(name) != new.position_of(name));
+    for (name, entry) in overrides {
+        if old.scale_of(name) != new.scale_of(name) {
+            entry.scale = None;
+        }
+        if rearranged {
+            entry.position = None;
+        }
     }
 }
 
@@ -695,17 +712,70 @@ mod tests {
         assert_eq!(positions(&plan.overrides), [Some((1280, 0)), Some((0, 0))]);
     }
 
-    #[test]
-    fn a_saved_config_takes_back_scale_and_position() {
-        let mut entry = Override {
+    /// What is left of a tool's settings for A and B when the config file
+    /// changes from `old` to `new`.
+    fn after_saving(old: &str, new: &str) -> Overrides {
+        let entry = |position| Override {
             off: true,
             mode: Some(mode(1280, 720)),
-            position: Some((0, 0)),
+            position: Some(position),
             scale: Some(2.0),
             transform: Some(Transform::_90),
         };
-        entry.follow_config();
-        assert_eq!((entry.position, entry.scale), (None, None));
-        assert!(entry.off && entry.mode.is_some() && entry.transform.is_some());
+        let mut overrides =
+            Overrides::from([("A".into(), entry((0, 0))), ("B".into(), entry((0, 720)))]);
+        let [old, new] = [old, new].map(|text| toml::from_str(text).unwrap());
+        follow_config(&mut overrides, &["A".into(), "B".into()], &old, &new);
+        for entry in overrides.values() {
+            assert!(entry.off && entry.mode.is_some() && entry.transform.is_some());
+        }
+        overrides
+    }
+
+    fn scales(overrides: &Overrides) -> Vec<Option<f64>> {
+        overrides.values().map(|entry| entry.scale).collect()
+    }
+
+    const PLACED: [Option<(i32, i32)>; 2] = [Some((0, 0)), Some((0, 720))];
+
+    #[test]
+    fn a_scale_saved_in_the_config_replaces_only_that_scale() {
+        let one = after_saving("", "monitor.A.scale = 1.5");
+        assert_eq!(scales(&one), [None, Some(2.0)]);
+        assert_eq!(positions(&one), PLACED);
+
+        let general = after_saving(
+            "monitor.A.scale = 1.5",
+            "scale = 1.25\nmonitor.A.scale = 1.5",
+        );
+        assert_eq!(scales(&general), [Some(2.0), None]);
+        assert_eq!(positions(&general), PLACED);
+    }
+
+    #[test]
+    fn a_position_saved_in_the_config_replaces_all_positions_but_no_scale() {
+        let left_of =
+            |y| format!("monitor.A = {{ x = -1920, y = 0 }}\nmonitor.B = {{ x = 0, y = {y} }}");
+        let moved = after_saving(&left_of(0), &left_of(200));
+        assert_eq!(positions(&moved), [None, None]);
+        assert_eq!(scales(&moved), [Some(2.0), Some(2.0)]);
+    }
+
+    #[test]
+    fn a_value_removed_from_the_config_is_a_change_too() {
+        let scale = after_saving("monitor.A.scale = 1.5", "");
+        assert_eq!(scales(&scale), [None, Some(2.0)]);
+        assert_eq!(positions(&scale), PLACED);
+
+        let position = after_saving("monitor.A = { x = 0, y = 0 }", "");
+        assert_eq!(positions(&position), [None, None]);
+        assert_eq!(scales(&position), [Some(2.0), Some(2.0)]);
+    }
+
+    #[test]
+    fn saving_the_position_of_an_unplugged_monitor_changes_nothing() {
+        let kept = after_saving("", "monitor.C = { x = 0, y = 0, scale = 1.5 }");
+        assert_eq!(positions(&kept), PLACED);
+        assert_eq!(scales(&kept), [Some(2.0), Some(2.0)]);
     }
 }

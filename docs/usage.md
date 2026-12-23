@@ -38,7 +38,7 @@ profile {
 }
 ```
 
-- A change lasts until the monitor is unplugged or rustwm exits, and is not written to `config.toml`. Saving a change to `[output]` there takes the scale and position of every monitor from the file again; mode, rotation and which monitors are off stay.
+- A change lasts until the monitor is unplugged or rustwm exits, and is not written to `config.toml`. Changing or removing a monitor's scale there replaces the one a tool set for it. Changing or removing the position of a connected monitor takes the positions of all of them from the file again, since positions only mean something relative to each other. Everything else a tool set stays.
 - The windows of a monitor that is turned off move to the first one left. Turning off the last one is refused, and when the only one still on is unplugged, those that were turned off come on again.
 - A change of size makes room: the monitors next to it move along. Moving a monitor on top of another, or to where one touches none of the others along an edge, is refused, and the tool says it failed. Only the outcome counts, so to move several, name them all in one `wlr-randr` command or `kanshi` profile. One turned on where another already is goes to the right of the others.
 - Monitors go by the maker's full name, model and serial number, as in sway, so `kanshi` profiles that name them like `"Dell Inc. DELL U2720Q 8YB0V83"` work in both. The names come from `/usr/share/hwdata/pnp.ids` (package `hwdata`); without that file the maker is its three-letter code, such as `DEL`.

@@ -58,6 +58,11 @@ impl OutputConfig {
             .or(self.scale)
     }
 
+    /// The configured position of the monitor on connector `name`.
+    pub fn position_of(&self, name: &str) -> Option<(i32, i32)> {
+        self.monitor.get(name)?.position()
+    }
+
     /// What is wrong with the values, which TOML alone cannot check.
     fn problem(&self) -> Option<String> {
         self.monitor.iter().find_map(|(name, monitor)| {

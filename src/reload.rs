@@ -14,7 +14,7 @@ use tracing::{info, warn};
 use crate::{
     config::{self, Config},
     handlers::set_preferred_scale,
-    keymap,
+    keymap, output_config,
     state::{State, xkb_config},
     udev,
 };
@@ -84,9 +84,14 @@ impl State {
             self.reconfigure_keyboard();
         }
         if old.output != self.config.output {
-            for entry in self.output_overrides.values_mut() {
-                entry.follow_config();
-            }
+            let heads = self.output_heads();
+            let connected: Vec<String> = heads.into_iter().map(|head| head.name).collect();
+            output_config::follow_config(
+                &mut self.output_overrides,
+                &connected,
+                &old.output,
+                &self.config.output,
+            );
             self.apply_output_layout(&[]);
         }
         if old.panel.command != self.config.panel.command
