@@ -28,7 +28,10 @@ use smithay::{
 use tracing::{info, warn};
 
 use crate::{
+    edid::Identity,
     handlers::LOCKED_BACKGROUND,
+    output_config::Head,
+    output_layout,
     state::{Backend, State},
     switcher::SwitcherElement,
 };
@@ -153,6 +156,27 @@ pub fn run(
         .map_err(|err| anyhow::anyhow!("failed to add winit source: {err}"))
         .context("failed to start nested backend")?;
     Ok(())
+}
+
+/// The window as display tools see it: its only mode is the size the host
+/// gives it, and turning the picture would put it upside down.
+pub fn head(winit: &WinitData) -> Head {
+    let properties = winit.output.physical_properties();
+    let mode = winit.output.current_mode();
+    Head {
+        name: winit.output.name(),
+        identity: Identity {
+            make: properties.make,
+            model: properties.model,
+            serial: None,
+        },
+        size_mm: (0, 0),
+        modes: mode.into_iter().collect(),
+        preferred: mode,
+        default_scale: 1.0,
+        can_rotate: false,
+        active: output_layout::active(&winit.output),
+    }
 }
 
 fn render(state: &mut State) {

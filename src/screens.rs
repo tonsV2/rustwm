@@ -58,6 +58,14 @@ pub fn changes(
     Changes { gone, new }
 }
 
+/// Whether to try a monitor that a display tool wants on, although the GPU
+/// may have refused it before. Not one that used up a display controller; see
+/// [`changes`].
+pub fn may_try_again(connector: connector::Handle, refused: &mut Vec<Refused>) -> bool {
+    refused.retain(|monitor| monitor.connector != connector || monitor.lost_crtc);
+    refused.iter().all(|r| r.connector != connector)
+}
+
 /// The part of the GPU that [`bring_up`] needs.
 pub trait Display {
     fn busy_crtcs(&mut self) -> Vec<crtc::Handle>;
@@ -135,6 +143,10 @@ pub struct Landed {
 impl FrameLoop {
     pub fn is_ready(&self) -> bool {
         self.state == FrameState::Idle
+    }
+
+    pub fn is_flipping(&self) -> bool {
+        matches!(self.state, FrameState::Flipping { .. })
     }
 
     pub fn queued(&mut self, locked: bool) {
@@ -382,6 +394,16 @@ mod tests {
         skipped = vec![refused(3, false)];
         assert_eq!(changes(&[a, b], &[a, b], &mut skipped).new, []);
         assert_eq!(changes(&[a, b, c], &[a, b], &mut skipped).new, [c]);
+    }
+
+    #[test]
+    fn a_display_tool_may_try_a_refused_monitor_again() {
+        let [a, b, c] = [1, 2, 3].map(connector);
+        let mut skipped = vec![refused(1, false), refused(2, true)];
+        assert!(may_try_again(a, &mut skipped));
+        assert!(!may_try_again(b, &mut skipped));
+        assert!(may_try_again(c, &mut skipped));
+        assert_eq!(skipped, [refused(2, true)]);
     }
 
     #[test]
