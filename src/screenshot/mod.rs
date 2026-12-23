@@ -180,7 +180,7 @@ impl State {
                 outputs.into_iter().next()
             })
             .cloned();
-        let Some(output) = under_pointer.or_else(|| self.primary_output()) else {
+        let Some(output) = under_pointer.or_else(|| self.active_output()) else {
             return;
         };
         let Some(region) = capture::output_rect(&output) else {

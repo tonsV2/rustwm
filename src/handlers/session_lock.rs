@@ -91,7 +91,7 @@ impl State {
 
     /// The lock surface that gets keyboard focus while locked.
     pub fn lock_focus(&self) -> Option<&LockSurface> {
-        let output = self.primary_output()?;
+        let output = self.active_output()?;
         self.lock_surface(&output)
     }
 

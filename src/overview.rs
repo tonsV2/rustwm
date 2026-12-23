@@ -721,7 +721,7 @@ impl State {
     /// window, such as a video, nor while the screen is locked.
     pub fn hot_corner_moved(&mut self, pos: Point<f64, Logical>) {
         let Some(screen) = self
-            .primary_output()
+            .first_output()
             .and_then(|output| self.space.output_geometry(&output))
         else {
             return;

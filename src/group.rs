@@ -91,12 +91,12 @@ impl Groups {
 }
 
 impl State {
-    /// Groups the snapped windows that can be seen on window `around`'s output, or the primary output without one (Super+g). Only windows pinned like `around`, or not pinned without one, are grouped, since a half pinned group would be half missing on the other desktops.
+    /// Groups the snapped windows that can be seen on window `around`'s output, or the active output without one (Super+g). Only windows pinned like `around`, or not pinned without one, are grouped, since a half pinned group would be half missing on the other desktops.
     pub fn group_visible(&mut self, around: Option<WindowId>) {
         let Some(output) = around
             .and_then(|id| self.window(id))
             .map(|w| w.output.clone())
-            .or_else(|| self.primary_output())
+            .or_else(|| self.active_output())
         else {
             return;
         };

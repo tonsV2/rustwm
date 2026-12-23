@@ -14,6 +14,7 @@ use serde::Serialize;
 
 use crate::{
     focus::WindowId,
+    handlers::set_preferred_scale,
     icon::{IconState, WindowIcon},
     layout::{Layout, Rect},
     state::State,
@@ -60,6 +61,13 @@ impl ManagedWindow {
 
     pub fn wl_surface(&self) -> Option<&WlSurface> {
         self.window.toplevel().map(|t| t.wl_surface())
+    }
+
+    /// Tells the window's surfaces the scale of the output it is on.
+    pub fn follow_output_scale(&self) {
+        let scale = self.output.current_scale().fractional_scale();
+        self.window
+            .with_surfaces(|_, states| set_preferred_scale(states, scale));
     }
 
     /// Tells the client its size and tiling state for `layout`.

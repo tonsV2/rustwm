@@ -9,6 +9,13 @@
 # density. Fractional values such as 1.25 or 1.5 stay sharp in apps that
 # support fractional scaling (GTK 4, Qt 6, Firefox, Ghostty, ...).
 scale = 1.25
+# One monitor's own scale, and where its top left corner is relative to the
+# others', in logical pixels (set both x and y). Monitors without a position
+# go in a row to the right.
+# [output.monitor.DP-1]
+# scale = 1.5
+# x = 0
+# y = 0
 
 [input]
 # Pointer acceleration speed, from -1.0 (slowest) to 1.0 (fastest).

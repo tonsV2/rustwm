@@ -35,6 +35,7 @@ use smithay::{
 use tracing::{debug, info, warn};
 
 use crate::{
+    headless,
     night_light::{Status, until_text},
     overview::OverviewState,
     screenshot::OverlayState,
@@ -147,7 +148,7 @@ impl State {
             Ok(request) => request,
             Err(err) => return format!("{ERROR_PREFIX}{err}; {USAGE}"),
         };
-        if let Some(refusal) = refusal(request, self.backend.kind()) {
+        if let Some(refusal) = refusal(&request, self.backend.kind()) {
             return refusal;
         }
         match request {
@@ -176,6 +177,16 @@ impl State {
                 }
             }
             TestRequest::Scroll { dy } => self.inject_scroll(dy),
+            TestRequest::OutputAdd(spec) => {
+                if let Err(err) = headless::add_output(self, spec) {
+                    return format!("{ERROR_PREFIX}{err:#}");
+                }
+            }
+            TestRequest::OutputRemove { name } => {
+                if !headless::remove_output(self, &name) {
+                    return format!("{ERROR_PREFIX}no output {name:?}");
+                }
+            }
             TestRequest::State => {
                 return serde_json::to_string(&self.test_state())
                     .unwrap_or_else(|err| format!("{ERROR_PREFIX}{err}"));
@@ -246,7 +257,7 @@ impl State {
 /// The error for `request` on `backend`, if it may not be served there:
 /// scripted input only goes to a headless rustwm, never to the session the
 /// user is sitting at.
-fn refusal(request: Request, backend: BackendKind) -> Option<String> {
+fn refusal(request: &Request, backend: BackendKind) -> Option<String> {
     let test = matches!(request, Request::Test(_));
     (test && backend != BackendKind::Headless)
         .then(|| format!("{ERROR_PREFIX}only available on the headless backend"))
@@ -462,15 +473,15 @@ mod tests {
         let refused = Some(format!(
             "{ERROR_PREFIX}only available on the headless backend"
         ));
-        assert_eq!(refusal(test, BackendKind::Hardware), refused);
-        assert_eq!(refusal(test, BackendKind::Nested), refused);
-        assert_eq!(refusal(test, BackendKind::Headless), None);
+        assert_eq!(refusal(&test, BackendKind::Hardware), refused);
+        assert_eq!(refusal(&test, BackendKind::Nested), refused);
+        assert_eq!(refusal(&test, BackendKind::Headless), None);
         for backend in [
             BackendKind::Hardware,
             BackendKind::Nested,
             BackendKind::Headless,
         ] {
-            assert_eq!(refusal(Request::NightLightStatus, backend), None);
+            assert_eq!(refusal(&Request::NightLightStatus, backend), None);
         }
     }
 
