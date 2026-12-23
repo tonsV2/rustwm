@@ -70,21 +70,26 @@ fn is_built_in(name: &str) -> bool {
     BUILT_IN.iter().any(|prefix| name.starts_with(prefix))
 }
 
-/// Whether no outputs overlap and the pointer can get from each to every
-/// other across edges they share.
 fn fit_together(outputs: &[OutputInfo], positions: &[(i32, i32)]) -> bool {
-    let mut unreached: Vec<Rect> = outputs
+    let areas: Vec<Rect> = outputs
         .iter()
         .zip(positions)
         .map(|(output, &(x, y))| Rect::new(x, y, output.size.0, output.size.1))
         .collect();
-    let any_overlap = unreached
+    !any_overlap(&areas) && connected(&areas)
+}
+
+pub fn any_overlap(areas: &[Rect]) -> bool {
+    areas
         .iter()
         .enumerate()
-        .any(|(index, a)| unreached[index + 1..].iter().any(|b| overlap(a, b)));
-    if any_overlap {
-        return false;
-    }
+        .any(|(index, a)| areas[index + 1..].iter().any(|b| overlap(a, b)))
+}
+
+/// Whether the pointer can get from each area to every other across edges
+/// they share.
+pub fn connected(areas: &[Rect]) -> bool {
+    let mut unreached = areas.to_vec();
     let mut reached: Vec<Rect> = unreached.pop().into_iter().collect();
     while let Some(from) = reached.pop() {
         let (next, rest) = unreached

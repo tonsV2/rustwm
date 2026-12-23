@@ -11,7 +11,7 @@ use crate::{
     config::MAX_POSITION,
     edid::Identity,
     layout::Rect,
-    outputs::{Positions, overlap},
+    outputs::{Positions, any_overlap, connected, overlap},
 };
 
 /// The scales an output can have.
@@ -99,6 +99,7 @@ pub enum Refusal {
     Rotation,
     TooFar,
     Overlap,
+    Gap,
 }
 
 impl fmt::Display for Refusal {
@@ -113,18 +114,21 @@ impl fmt::Display for Refusal {
             Refusal::Rotation => "this output cannot be rotated",
             Refusal::TooFar => "the position is too far away",
             Refusal::Overlap => "the outputs would overlap",
+            Refusal::Gap => "an output would touch none of the others along an edge",
         })
     }
 }
 
 /// Checks `requests`, one for each of `heads`, and works out the overrides
-/// that carry them out, starting from the `current` ones.
+/// that carry them out, starting from the `current` ones. `stored` has the
+/// positions from the config file and the current overrides.
 ///
 /// Tools repeat every property they do not change, so only differences become
 /// overrides: the rest keeps following the config file.
 pub fn plan(
     heads: &[Head],
     current: &Overrides,
+    stored: &Positions,
     requests: &[HeadRequest],
 ) -> Result<Plan, Refusal> {
     if requests.iter().all(|request| request.wanted.is_none()) {
@@ -153,7 +157,7 @@ pub fn plan(
             turn_on.push(head.name.clone());
         }
     }
-    if let Some(positions) = place(&placements)? {
+    if let Some(positions) = place(&placements, stored)? {
         for (name, entry) in &mut overrides {
             entry.position = positions.get(name).copied();
         }
@@ -276,47 +280,68 @@ fn logical_size(mode: Mode, scale: f64, transform: Transform) -> (i32, i32) {
     (size.w, size.h)
 }
 
-/// The positions to keep to from now on, or `None` when no output is moved:
-/// those then stay as they are arranged, making room for each other when only
-/// a size changes.
+/// The positions to keep to from now on, or `None` to leave the `stored` ones,
+/// from the config file and earlier requests, as they are.
+///
+/// Tools repeat the positions they do not change, so what counts as a move is
+/// a position other than the current one. The outputs may also be away from
+/// their stored positions, because those did not fit together. A tool that then
+/// names the current positions wants to keep them, if they still fit once the
+/// sizes have changed; otherwise the outputs make room for each other.
 ///
 /// A tool cannot know where an output that is off would go, and wlr-randr says
 /// (0, 0). So one that is turned on on top of another gets no position, which
 /// puts it to the right of the others.
-fn place(placements: &[Placement<'_>]) -> Result<Option<Positions>, Refusal> {
+fn place(placements: &[Placement<'_>], stored: &Positions) -> Result<Option<Positions>, Refusal> {
     let mut moved = false;
-    let mut settled: Vec<(&str, (i32, i32), Rect)> = Vec::new();
+    let mut positions = Positions::new();
+    let mut areas: Vec<Rect> = Vec::new();
     for placement in placements {
         if let Some(now) = placement.now {
             let position = placement.asked.unwrap_or(now);
             moved |= position != now;
-            settled.push((placement.name, position, placement.area(position)));
+            positions.insert(placement.name.to_string(), position);
+            areas.push(placement.area(position));
         }
     }
-    let overlaps = settled.iter().enumerate().any(|(index, (_, _, area))| {
-        let mut others = settled[index + 1..].iter();
-        others.any(|(_, _, other)| overlap(area, other))
-    });
+    let overlaps = any_overlap(&areas);
+    let mut unplaced = false;
     for placement in placements.iter().filter(|p| p.now.is_none()) {
-        let Some(position) = placement.asked else {
-            continue;
-        };
-        let area = placement.area(position);
-        if settled.iter().all(|(_, _, other)| !overlap(&area, other)) {
+        let free = placement.asked.filter(|&position| {
+            let area = placement.area(position);
+            !areas.iter().any(|other| overlap(&area, other))
+        });
+        if let Some(position) = free {
             moved = true;
-            settled.push((placement.name, position, area));
+            positions.insert(placement.name.to_string(), position);
+            areas.push(placement.area(position));
+        } else {
+            unplaced = true;
         }
     }
+    let fits = !overlaps && connected(&areas);
     if !moved {
-        return Ok(None);
+        let keep = fits && !unplaced && !same_arrangement(&positions, stored);
+        return Ok(keep.then_some(positions));
     }
     if overlaps {
         return Err(Refusal::Overlap);
     }
-    let positions = settled
-        .into_iter()
-        .map(|(name, position, _)| (name.to_string(), position));
-    Ok(Some(positions.collect()))
+    if !fits {
+        return Err(Refusal::Gap);
+    }
+    Ok(Some(positions))
+}
+
+/// Whether the outputs with a stored position are where it puts them relative
+/// to each other: the arrangement as a whole always starts at (0, 0).
+fn same_arrangement(positions: &Positions, stored: &Positions) -> bool {
+    let mut shifts = positions.iter().filter_map(|(name, (x, y))| {
+        let (stored_x, stored_y) = stored.get(name)?;
+        Some((x - stored_x, y - stored_y))
+    });
+    let first = shifts.next();
+    shifts.all(|shift| Some(shift) == first)
 }
 
 #[cfg(test)]
@@ -390,6 +415,14 @@ mod tests {
             name: head.name.clone(),
             wanted: None,
         }
+    }
+
+    fn plan(
+        heads: &[Head],
+        current: &Overrides,
+        requests: &[HeadRequest],
+    ) -> Result<Plan, Refusal> {
+        super::plan(heads, current, &Positions::new(), requests)
     }
 
     fn plan_first(heads: &[Head], change: impl FnOnce(&mut Wanted)) -> Result<Plan, Refusal> {
@@ -513,6 +546,91 @@ mod tests {
         ];
         let plan = plan(&heads, &Overrides::new(), &requests).unwrap();
         assert_eq!(positions(&plan.overrides), [Some((0, 0)), Some((0, 1080))]);
+    }
+
+    /// Rotating A put B, which belongs below it, on its right.
+    fn b_pushed_aside() -> ([Head; 2], Positions) {
+        let mut heads = [on("A", (0, 0)), on("B", (1080, 0))];
+        heads[0].active.as_mut().unwrap().transform = Transform::_90;
+        let stored = [("A".into(), (0, 0)), ("B".into(), (0, 1080))].into();
+        (heads, stored)
+    }
+
+    #[test]
+    fn asking_for_the_current_position_replaces_the_stored_one() {
+        let (heads, stored) = b_pushed_aside();
+        let requests = [request(&heads[0], |_| {}), request(&heads[1], |_| {})];
+        let plan = super::plan(&heads, &Overrides::new(), &stored, &requests).unwrap();
+        assert_eq!(positions(&plan.overrides), [Some((0, 0)), Some((1080, 0))]);
+    }
+
+    #[test]
+    fn rotating_back_returns_to_the_stored_positions() {
+        let (heads, stored) = b_pushed_aside();
+        let requests = [
+            request(&heads[0], |a| a.transform = Some(Transform::Normal)),
+            request(&heads[1], |_| {}),
+        ];
+        let plan = super::plan(&heads, &Overrides::new(), &stored, &requests).unwrap();
+        assert_eq!(positions(&plan.overrides), [None, None]);
+    }
+
+    #[test]
+    fn stored_positions_count_relative_to_each_other() {
+        let heads = row();
+        let requests = [request(&heads[0], |_| {}), request(&heads[1], |_| {})];
+        let stored = [("A".into(), (-1920, 0)), ("B".into(), (0, 0))].into();
+        let plan = super::plan(&heads, &Overrides::new(), &stored, &requests).unwrap();
+        assert_eq!(positions(&plan.overrides), [None, None]);
+    }
+
+    #[test]
+    fn a_position_that_leaves_a_gap_is_refused() {
+        for apart in [(3000, 0), (-1921, 0), (1920, 1080)] {
+            let heads = row();
+            let requests = [
+                request(&heads[0], |_| {}),
+                request(&heads[1], |b| b.position = Some(apart)),
+            ];
+            let plan = plan(&heads, &Overrides::new(), &requests);
+            assert_eq!(plan, Err(Refusal::Gap), "{apart:?}");
+        }
+        let heads = [on("A", (0, 0)), off("B")];
+        let requests = [
+            request(&heads[0], |_| {}),
+            request(&heads[1], |b| b.position = Some((3000, 0))),
+        ];
+        let turned_on = plan(&heads, &Overrides::new(), &requests);
+        assert_eq!(turned_on, Err(Refusal::Gap));
+    }
+
+    /// Each move on its own would leave a gap or an overlap.
+    #[test]
+    fn outputs_that_move_together_are_judged_together() {
+        let heads = [on("A", (0, 0)), on("B", (1920, 0)), on("C", (3840, 0))];
+        let to = |head: &Head, position| request(head, |wanted| wanted.position = Some(position));
+        let requests = [
+            to(&heads[0], (1920, 2160)),
+            to(&heads[1], (1920, 1080)),
+            to(&heads[2], (1920, 0)),
+        ];
+        let plan = plan(&heads, &Overrides::new(), &requests).unwrap();
+        assert_eq!(
+            positions(&plan.overrides),
+            [Some((1920, 2160)), Some((1920, 1080)), Some((1920, 0))]
+        );
+    }
+
+    #[test]
+    fn turning_off_the_middle_one_is_not_a_gap() {
+        let heads = [on("A", (0, 0)), on("B", (1920, 0)), on("C", (3840, 0))];
+        let requests = [
+            request(&heads[0], |_| {}),
+            turn_off(&heads[1]),
+            request(&heads[2], |_| {}),
+        ];
+        let plan = plan(&heads, &Overrides::new(), &requests).unwrap();
+        assert_eq!(positions(&plan.overrides), [None, None, None]);
     }
 
     #[test]

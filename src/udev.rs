@@ -64,7 +64,7 @@ use tracing::{error, info, warn};
 use crate::{
     config::{ClickMethod, InputConfig, OutputConfig, auto_scale},
     cursor::Cursors,
-    edid::Identity,
+    edid::{self, Identity},
     gamma::{self, CrtcGamma},
     handlers::LOCKED_BACKGROUND,
     output_config::{Head, SCALES},
@@ -502,7 +502,9 @@ fn read_identity(device: &DrmDevice, info: &connector::Info) -> Option<Identity>
     if blob == 0 {
         return None;
     }
-    Identity::from_edid(&device.get_property_blob(blob).ok()?)
+    let edid = device.get_property_blob(blob).ok()?;
+    let makers = std::fs::read_to_string(edid::MAKERS).unwrap_or_default();
+    Identity::from_edid(&edid, &makers)
 }
 
 pub fn heads(udev: &UdevData, config: &OutputConfig) -> Vec<Head> {

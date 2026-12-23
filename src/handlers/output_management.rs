@@ -304,7 +304,9 @@ impl State {
             resource.failed();
             return;
         }
-        let succeeded = match output_config::plan(heads, &self.output_overrides, &requests) {
+        let stored = self.output_positions();
+        let plan = output_config::plan(heads, &self.output_overrides, &stored, &requests);
+        let succeeded = match plan {
             Ok(plan) => !apply || self.configure_outputs(plan),
             Err(refusal) => {
                 info!(%refusal, "output configuration refused");
