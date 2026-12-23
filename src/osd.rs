@@ -69,14 +69,12 @@ pub enum Device {
 }
 
 impl Device {
-    /// The device `command` changes; `None` for keys without a level, such
-    /// as Print.
-    fn of(command: Command) -> Option<Self> {
+    /// The device `command` changes.
+    fn of(command: Command) -> Self {
         match command {
-            Command::BrightnessUp | Command::BrightnessDown => Some(Device::Screen),
-            Command::VolumeUp | Command::VolumeDown | Command::VolumeMute => Some(Device::Speakers),
-            Command::MicMute => Some(Device::Microphone),
-            Command::Screenshot => None,
+            Command::BrightnessUp | Command::BrightnessDown => Device::Screen,
+            Command::VolumeUp | Command::VolumeDown | Command::VolumeMute => Device::Speakers,
+            Command::MicMute => Device::Microphone,
         }
     }
 
@@ -231,7 +229,7 @@ impl State {
     /// finished, shows the new level.
     pub fn run_command(&mut self, command: Command) {
         let device = Device::of(command);
-        let reader = (self.config.osd.enabled && device.is_some()).then(|| {
+        let reader = self.config.osd.enabled.then(|| {
             self.osd.next_seq += 1;
             (self.osd.sender.clone(), self.osd.next_seq)
         });
@@ -239,7 +237,7 @@ impl State {
             self.config.commands.get(command),
             &self.child_env(),
             move || {
-                let (Some((sender, seq)), Some(device)) = (reader, device) else {
+                let Some((sender, seq)) = reader else {
                     return;
                 };
                 if let Some(level) = device.read() {
@@ -277,11 +275,12 @@ impl State {
     }
 
     /// Everything drawn over the windows on `output`, front to back: the
-    /// end-session dialog, the panel while it slides, the brightness and
+    /// end-session dialog, the screenshot overlay, the panel while it slides, the brightness and
     /// volume indicator, the Alt+Tab switcher, the panel's popups over the
     /// overview, then the overview.
     pub fn overlay_elements(&mut self, output: &Output) -> Vec<SwitcherElement> {
         let mut elements = self.end_session_elements(output);
+        elements.extend(self.screenshot_elements(output));
         elements.extend(self.panel_slide_elements(output));
         elements.extend(self.osd_elements(output));
         elements.extend(self.switcher_elements(output));
@@ -468,10 +467,9 @@ mod tests {
 
     #[test]
     fn commands_map_to_devices() {
-        assert_eq!(Device::of(Command::BrightnessDown), Some(Device::Screen));
-        assert_eq!(Device::of(Command::VolumeMute), Some(Device::Speakers));
-        assert_eq!(Device::of(Command::MicMute), Some(Device::Microphone));
-        assert_eq!(Device::of(Command::Screenshot), None);
+        assert_eq!(Device::of(Command::BrightnessDown), Device::Screen);
+        assert_eq!(Device::of(Command::VolumeMute), Device::Speakers);
+        assert_eq!(Device::of(Command::MicMute), Device::Microphone);
     }
 
     #[test]

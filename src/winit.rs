@@ -131,6 +131,7 @@ pub fn run(
                 };
                 let output = winit.output.clone();
                 info!(width = size.w, height = size.h, "output resized");
+                state.cancel_screenshot_overlay();
                 output.change_current_state(
                     Some(Mode {
                         size,

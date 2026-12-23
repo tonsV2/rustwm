@@ -153,7 +153,9 @@ Any app connected to rustwm can do this, except Flatpak apps (see below).
 
 ## Screenshots and screen sharing
 
-`Shift+Print` saves the screen the pointer is on and `Alt+Print` the focused window, or the highlighted one in the overview, at its own size and without the windows covering it. rustwm takes these itself, without the pointer, at the monitor's full resolution. Each is saved as `Screenshot From <date> <time>.png` in `Screenshots` in your pictures directory, or in `screenshot.directory` from the [configuration](configuration.md), and copied to the clipboard as an image, where it stays until you copy something else. A notification shows the picture; clicking it within ten minutes opens the file. A screenshot that cannot be taken, such as `Alt+Print` on a minimized window highlighted in the overview, says why in a notification.
+`Print`, `Super+s` or `Super+Shift+s` freezes the screen to select an area on it. Drag to select, drag inside the area to move it and its handles to resize it; `Enter`, `Space` or the Capture button saves it, and `Escape` or a right-click cancels. The picture shows the screen as it was when you pressed the key, open menus included, and the area is still selected the next time, until rustwm exits. Locking the screen, switching to another console and changing the monitor or its scale cancel too.
+
+`Shift+Print` saves the screen the pointer is on and `Alt+Print` the focused window, or the highlighted one in the overview, at its own size and without the windows covering it. All are taken without the pointer, at the monitor's full resolution. Each is saved as `Screenshot From <date> <time>.png` in `Screenshots` in your pictures directory, or in `screenshot.directory` from the [configuration](configuration.md), and copied to the clipboard as an image, where it stays until you copy something else. A notification shows the picture; clicking it within ten minutes opens the file. A screenshot that cannot be taken, such as `Alt+Print` on a minimized window highlighted in the overview, says why in a notification.
 
 rustwm also lets outside tools read the screen through the wlr-screencopy and ext-image-copy-capture protocols, and a single window through ext-image-copy-capture, with the windows listed through ext-foreign-toplevel-list. Any app connected to rustwm can use these protocols, as on other wlroots-style desktops: it can read window titles, and capture a window's contents even while other windows cover it. Flatpak apps cannot: Flatpak (1.15.6 and later) connects them through a socket of its own (`security-context`), and rustwm hides screen capture, the window lists and window control, the screen lock, monitor power, idle notification, layer-shell, virtual keyboards and pointers, and clipboard access without a window (data control) from every app that comes in that way. They share the screen through the desktop portal, which asks first. A Flatpak app allowed X11 (`--socket=x11`) runs through xwayland-satellite instead, where, as on any X server, it can watch the other X11 apps, though not the Wayland ones.
 
@@ -164,7 +166,7 @@ grim screen.png               # the whole screen
 grim -g "$(slurp)" area.png   # drag to select an area
 ```
 
-Print on its own saves the whole screen and `Super+Shift+s` a selected area to `~/Pictures/Screenshots` with these tools, through the `commands.screenshot` and `commands.screenshot_area` [settings](configuration.md).
+Earlier versions ran these tools for Print and `Super+Shift+s`. The settings for that, `commands.screenshot` and `commands.screenshot_area`, are gone: a config file that still has them loads, with a warning in the log.
 
 Screen sharing in browsers, Meet, Slack, Zoom and OBS goes through the desktop portal (`xdg-desktop-portal`), which hands the ScreenCast and Screenshot requests to `xdg-desktop-portal-wlr` and streams the screen through PipeWire:
 

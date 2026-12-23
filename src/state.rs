@@ -286,7 +286,7 @@ pub struct State {
     pub end_session: EndSession,
     /// Asks logind about suspending, restarting and powering off.
     pub logind: Logind,
-    /// Saves screenshots to files.
+    /// Saves screenshots to files, and the overlay to select an area.
     pub screenshots: Screenshots,
 }
 
@@ -767,7 +767,8 @@ impl State {
     /// Finds the surface under `pos`, in stacking order: overlay and top
     /// layers, then windows, then bottom and background layers. While
     /// locked, only the lock screen is there; while the overview is open,
-    /// only the overlay and top layers, such as the panel.
+    /// only the overlay and top layers, such as the panel; while the
+    /// screenshot overlay is, nothing.
     pub fn surface_under(
         &self,
         pos: Point<f64, Logical>,
@@ -782,6 +783,9 @@ impl State {
         // The dialog's dimming covers everything, the panel too; the panel
         // listing windows still open covers only itself.
         if self.end_session.is_modal() || self.end_session.covers(pos) {
+            return None;
+        }
+        if self.screenshot_overlay_open() {
             return None;
         }
         let layers = layer_map_for_output(output);

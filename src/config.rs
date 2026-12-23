@@ -7,7 +7,7 @@
 
 use std::{env, fs, path::PathBuf};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::IgnoredAny};
 use tracing::{info, warn};
 
 use crate::{
@@ -126,7 +126,6 @@ pub struct CommandsConfig {
     pub volume_down: String,
     pub volume_mute: String,
     pub mic_mute: String,
-    pub screenshot: String,
     /// A new terminal window, Super+Return.
     pub terminal: String,
     /// The file manager, Super+f.
@@ -135,16 +134,16 @@ pub struct CommandsConfig {
     pub browser: String,
     /// The screen locker, Super+l.
     pub lock: String,
-    /// A screenshot of a selected area, Super+Shift+s.
-    pub screenshot_area: String,
+    /// Gone, but still in people's files; see [`REMOVED_COMMANDS`].
+    #[serde(skip_serializing)]
+    screenshot: Option<IgnoredAny>,
+    #[serde(skip_serializing)]
+    screenshot_area: Option<IgnoredAny>,
 }
 
-/// Saves the whole screen as a PNG named after the time.
-const SCREENSHOT: &str = "mkdir -p ~/Pictures/Screenshots && \
-    grim ~/Pictures/Screenshots/Screenshot-$(date +%Y-%m-%d-%H%M%S).png";
-
-const SCREENSHOT_AREA: &str = "area=\"$(slurp)\" && mkdir -p ~/Pictures/Screenshots && \
-    grim -g \"$area\" ~/Pictures/Screenshots/Screenshot-$(date +%Y-%m-%d-%H%M%S).png";
+/// Settings from when Print and Super+Shift+s ran outside commands. They are
+/// ignored with a warning, or a file that has them would not load at all.
+pub const REMOVED_COMMANDS: [&str; 2] = ["commands.screenshot", "commands.screenshot_area"];
 
 impl Default for CommandsConfig {
     fn default() -> Self {
@@ -158,12 +157,12 @@ impl Default for CommandsConfig {
             volume_down: "rustwm-volume down 5".into(),
             volume_mute: "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle".into(),
             mic_mute: "wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle".into(),
-            screenshot: SCREENSHOT.into(),
             terminal: "rustwm-terminal".into(),
             file_manager: "xdg-open \"$HOME\"".into(),
             browser: "gtk-launch \"$(xdg-settings get default-web-browser)\"".into(),
             lock: "swaylock -f -c 000000 --indicator-idle-visible".into(),
-            screenshot_area: SCREENSHOT_AREA.into(),
+            screenshot: None,
+            screenshot_area: None,
         }
     }
 }
@@ -177,7 +176,6 @@ impl CommandsConfig {
             Command::VolumeDown => &self.volume_down,
             Command::VolumeMute => &self.volume_mute,
             Command::MicMute => &self.mic_mute,
-            Command::Screenshot => &self.screenshot,
         }
     }
 
@@ -188,8 +186,17 @@ impl CommandsConfig {
             App::FileManager => &self.file_manager,
             App::Browser => &self.browser,
             App::Lock => &self.lock,
-            App::ScreenshotArea => &self.screenshot_area,
         }
+    }
+
+    /// Forgets the settings in [`REMOVED_COMMANDS`] and names those that were
+    /// set.
+    fn take_removed(&mut self) -> Vec<&'static str> {
+        [self.screenshot.take(), self.screenshot_area.take()]
+            .into_iter()
+            .zip(REMOVED_COMMANDS)
+            .filter_map(|(set, key)| set.map(|_| key))
+            .collect()
     }
 }
 
@@ -484,6 +491,9 @@ impl Config {
 
     pub fn parse(text: &str) -> Result<Self, toml::de::Error> {
         let mut config: Self = toml::from_str(text)?;
+        for key in config.commands.take_removed() {
+            warn!("{key} is gone and ignored; rustwm takes screenshots itself");
+        }
         // A rate of 0 would divide by zero when timing repeats.
         config.keyboard.repeat_delay = config.keyboard.repeat_delay.max(0);
         config.keyboard.repeat_rate = config.keyboard.repeat_rate.max(1);
@@ -580,7 +590,6 @@ mod tests {
             "wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+"
         );
         assert_eq!(config.commands.get(Command::MicMute), "");
-        assert_eq!(config.commands.get(Command::Screenshot), SCREENSHOT);
         assert_eq!(
             config.commands.get(Command::BrightnessUp),
             "brightnessctl -e -n1 set +5%"
@@ -589,6 +598,21 @@ mod tests {
         // The section's old name still works.
         let config = Config::parse("[shortcuts]\nmic_mute = \"\"\n").unwrap();
         assert_eq!(config.commands.get(Command::MicMute), "");
+    }
+
+    #[test]
+    fn removed_screenshot_commands_are_ignored() {
+        let old = "screenshot = \"grim\"\nscreenshot_area = \"\"\nmic_mute = \"\"\n";
+        for section in ["commands", "shortcuts"] {
+            let text = format!("[{section}]\n{old}");
+            let config = Config::parse(&text).unwrap();
+            let expected = Config::parse("[commands]\nmic_mute = \"\"\n").unwrap();
+            assert_eq!(config, expected);
+        }
+        let mut commands: CommandsConfig = toml::from_str(old).unwrap();
+        assert_eq!(commands.take_removed(), REMOVED_COMMANDS);
+        assert_eq!(commands.take_removed(), [""; 0]);
+        assert!(Config::parse("[commands]\nscreenshots = \"grim\"\n").is_err());
     }
 
     #[test]

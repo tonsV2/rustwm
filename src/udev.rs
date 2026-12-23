@@ -309,6 +309,7 @@ fn insert_sources(
                     state.stop_key_repeat();
                     // Whoever is at the screen now cannot see the dialog.
                     state.end_session_interrupted(crate::end_session::Interruption::Paused);
+                    state.cancel_screenshot_overlay();
                     // Nothing of the session is on screen any more.
                     state.lock_frame_shown();
                 }
@@ -487,6 +488,7 @@ fn add_screen(state: &mut State, info: connector::Info, crtc: crtc::Handle) {
         gamma,
     });
 
+    state.cancel_screenshot_overlay();
     state.space.map_output(&output, (0, 0));
     state.adopt_windows(&output);
     if let Some(pointer) = state.seat.get_pointer() {
@@ -547,6 +549,7 @@ fn remove_screen(state: &mut State) {
         return;
     };
     info!(output = screen.output.name(), "output removed");
+    state.cancel_screenshot_overlay();
     state.output_power_removed(&screen.output);
     state.space.unmap_output(&screen.output);
     state.display_handle.disable_global::<State>(screen.global);

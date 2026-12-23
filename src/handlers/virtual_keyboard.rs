@@ -148,7 +148,11 @@ impl State {
                     }
                     return false;
                 }
+                // The window gets no input while the screenshot overlay is
+                // open, only the releases of keys it has.
+                let kept_back = state == KeyState::Pressed && self.screenshot_overlay_open();
                 self.virtual_key_activity(state)
+                    && !kept_back
                     && self.virtual_keyboards.entry(resource).track_key(key, state)
             }
             zwp_virtual_keyboard_v1::Request::Modifiers {

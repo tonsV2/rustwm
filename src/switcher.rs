@@ -124,6 +124,8 @@ render_elements! {
     Surface=WaylandSurfaceRenderElement<GlesRenderer>,
     /// A surface cut to an area, such as a menu in front of the overview.
     Cropped=CropRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>,
+    /// The frozen screen behind the screenshot overlay.
+    Frozen=RescaleRenderElement<MemoryRenderBufferRenderElement<GlesRenderer>>,
     /// A flat colour, such as the fade to black over the whole screen.
     Solid=SolidColorRenderElement,
 }

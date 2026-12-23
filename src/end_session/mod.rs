@@ -496,6 +496,7 @@ impl State {
         self.stop_end_session_timers();
         self.stop_key_repeat();
         self.close_overview();
+        self.cancel_screenshot_overlay();
         self.release_grabs();
         self.end_session.machine.failed(title, message);
         self.end_session.drawn = None;

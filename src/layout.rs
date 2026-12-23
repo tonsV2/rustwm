@@ -20,6 +20,12 @@ impl Rect {
             height,
         }
     }
+
+    pub fn contains(&self, (x, y): (f64, f64)) -> bool {
+        let inside =
+            |at: f64, start: i32, length: i32| at >= start as f64 && at < (start + length) as f64;
+        inside(x, self.x, self.width) && inside(y, self.y, self.height)
+    }
 }
 
 /// Where a managed window sits on its output.
