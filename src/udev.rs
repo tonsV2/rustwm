@@ -5,7 +5,6 @@
 //! tests; only this file talks to the GPU.
 
 use std::{
-    io,
     path::PathBuf,
     time::{Duration, Instant},
 };
@@ -45,13 +44,9 @@ use smithay::{
     reexports::{
         calloop::{
             EventLoop, LoopHandle, RegistrationToken,
-            channel::{self, Sender},
             timer::{TimeoutAction, Timer},
         },
-        drm::control::{
-            AtomicCommitFlags, Device as ControlDevice, ModeTypeFlags, ResourceHandles,
-            atomic::AtomicModeReq, connector, crtc, property,
-        },
+        drm::control::{Device as ControlDevice, ModeTypeFlags, ResourceHandles, connector, crtc},
         input::{self, Libinput},
         rustix::fs::OFlags,
         wayland_server::{DisplayHandle, backend::GlobalId},
@@ -115,8 +110,6 @@ pub struct UdevData {
     refused: Vec<Refused>,
     /// A monitor was plugged in or out while another VT had the session.
     rescan: bool,
-    /// Tells the event loop whether a monitor could be forced off.
-    forced_off: Sender<(Output, io::Result<()>)>,
     pub cursors: Cursors,
     /// False while another VT has the session; the GPU must not be touched.
     pub active: bool,
@@ -228,14 +221,6 @@ pub fn init_backend(
         .map_err(|()| anyhow!("failed to assign libinput to seat {seat}"))?;
 
     let handle = event_loop.handle();
-    let (forced_off, receiver) = channel::channel();
-    handle
-        .insert_source(receiver, |event, _, state| {
-            if let channel::Event::Msg((output, result)) = event {
-                on_forced_off(state, &output, result);
-            }
-        })
-        .map_err(|e| anyhow!("failed to add event source: {}", e.error))?;
     let drm_events = insert_sources(
         &handle,
         drm_notifier,
@@ -255,7 +240,6 @@ pub fn init_backend(
             screens: Vec::new(),
             refused: Vec::new(),
             rescan: false,
-            forced_off,
             cursors: Cursors::load(1),
             active: true,
             switching_vt: None,
@@ -724,52 +708,18 @@ fn check_for_stuck_screens(state: &mut State) {
         let _ = screen.drm_output.frame_submitted();
         // The next frame must not count as unchanged.
         screen.drm_output.reset_buffers();
-        if screen.frames.force_off(locking) {
-            udev.force_off(output);
+        if screen.frames.must_turn_off(locking) {
+            // Waits for the flip once more, up to ten seconds, and everything
+            // stands still. Accepted, since the monitor is broken already and
+            // may show the desktop on a locked session.
+            screen.turn_off();
+            // Input turns it on again, as after `wlopm --off`.
+            state.set_output_power(&output, false);
+            state.confirm_lock();
         } else {
             render(state, &output);
         }
     }
-}
-
-fn on_forced_off(state: &mut State, output: &Output, result: io::Result<()>) {
-    let Backend::Udev(udev) = &mut state.backend else {
-        return;
-    };
-    let Some(screen) = udev.screen(output) else {
-        return;
-    };
-    screen.frames.forced_off(result.is_ok());
-    if let Err(err) = result {
-        warn!(%err, output = output.name(), "failed to turn a stuck monitor off");
-        render(state, output);
-        return;
-    }
-    info!(output = output.name(), "stuck monitor turned off");
-    if state.is_powered_off(output) {
-        // Smithay does not know yet.
-        set_power(state, output, false);
-        state.confirm_lock();
-    } else {
-        // Input turns it on again, as after `wlopm --off`.
-        state.set_output_power(output, false);
-    }
-}
-
-/// Turns a display controller off. This waits, up to ten seconds, for a page
-/// flip that never completes. Only `ACTIVE` changes, so the kernel locks no
-/// other controller meanwhile and the other monitors go on.
-fn turn_off_crtc(fd: &DrmDeviceFd, crtc: crtc::Handle) -> io::Result<()> {
-    let properties = fd.get_properties(crtc)?;
-    let (handles, _) = properties.as_props_and_values();
-    for &handle in handles {
-        if fd.get_property(handle)?.name().to_bytes() == b"ACTIVE" {
-            let mut request = AtomicModeReq::new();
-            request.add_property(crtc, handle, property::Value::Boolean(false));
-            return fd.atomic_commit(AtomicCommitFlags::ALLOW_MODESET, request);
-        }
-    }
-    Err(io::Error::other("not an atomic driver"))
 }
 
 /// What a monitor shows.
@@ -1105,24 +1055,6 @@ impl UdevData {
         screens.any(|s| &s.output == output && s.frames.shows_picture(powered_off))
     }
 
-    /// Turns a stuck monitor off on another thread; [`on_forced_off`] follows.
-    fn force_off(&mut self, output: Output) {
-        let Some(crtc) = self.screen(&output).map(|s| s.drm_output.crtc()) else {
-            return;
-        };
-        let fd = self.drm.device().device_fd().clone();
-        let sender = self.forced_off.clone();
-        std::thread::spawn(move || {
-            let _ = sender.send((output, turn_off_crtc(&fd, crtc)));
-        });
-    }
-
-    /// Whether a thread is turning a monitor off. The kernel then keeps
-    /// waiting whoever writes any gamma table.
-    fn is_forcing_off(&self) -> bool {
-        self.screens.iter().any(|s| s.frames.is_forcing_off())
-    }
-
     /// Loads cursor images for the largest scale in use. They come in
     /// whole-number sizes; drawing a larger one scaled down keeps it sharp.
     fn load_cursors(&mut self) {
@@ -1142,10 +1074,9 @@ impl UdevData {
         if !self.active || switching {
             return;
         }
-        let blocked = self.is_forcing_off();
         for screen in self.screens.iter_mut().filter(|screen| which(screen)) {
             if let Some(gamma) = &mut screen.gamma
-                && !screen.frames.hold_gamma(blocked)
+                && !screen.frames.hold_gamma()
             {
                 gamma.set(self.drm.device(), kelvin);
             }
@@ -1181,9 +1112,6 @@ impl UdevData {
         if !self.active {
             return;
         }
-        if self.is_forcing_off() {
-            return;
-        }
         for screen in &mut self.screens {
             // This cannot wait for a page flip, so a monitor whose flip does
             // not complete stays tinted rather than holding up the others.
@@ -1198,9 +1126,10 @@ impl UdevData {
 
 impl Screen {
     fn turn_off(&mut self) {
-        if let Err(err) = self.drm_output.with_compositor(|c| c.clear()) {
+        let result = self.drm_output.with_compositor(|c| c.clear());
+        self.frames.turned_off(result.is_ok());
+        if let Err(err) = result {
             warn!(%err, output = self.output.name(), "failed to turn the monitor off");
-            self.frames.off_refused();
         }
     }
 }

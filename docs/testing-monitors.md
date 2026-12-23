@@ -32,6 +32,8 @@ With one monitor first, then with all of them:
 - [ ] Close and open the lid, if that turns the laptop's panel off.
 - [ ] With more monitors than the GPU can drive, or one at a very high resolution, the others keep working.
 
+If a monitor stops showing new frames, everything can stand still once, for about 10 seconds, when the session locks, that monitor is turned off or on, or it is unplugged. That is expected with a monitor that is already broken; wait it out.
+
 ## Send
 
 `logs/rustwm.log` from that checkout, copied before the next start (which keeps only one older log, `logs/rustwm.log.old`), with which step went wrong and at what time. If a monitor froze or stayed black, add the kernel's messages: `journalctl -k -b > logs/kernel.log`. Useful lines are `output added`, `failed to set up monitor`, `no free display controller`, `monitor shows no frames` and `stuck monitor turned off`.

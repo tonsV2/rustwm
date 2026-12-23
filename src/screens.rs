@@ -101,9 +101,9 @@ pub fn bring_up(display: &mut impl Display, new: &[Monitor]) -> Vec<Refused> {
 ///
 /// Turning a display controller off or writing its gamma table waits in the
 /// kernel for a flip under way, up to ten seconds if that never completes,
-/// and would hold up every monitor. So both are put off until it lands. A
-/// stuck monitor that has to be off is instead turned off on another thread,
-/// see [`force_off`](Self::force_off).
+/// and would hold up every monitor. So both are put off until it lands. Only
+/// a stuck monitor that has to be off is turned off regardless; see
+/// [`must_turn_off`](Self::must_turn_off).
 #[derive(Debug, Default)]
 pub struct FrameLoop {
     state: FrameState,
@@ -112,9 +112,6 @@ pub struct FrameLoop {
     last_timer: u64,
     gamma_due: bool,
     off_due: bool,
-    /// Being turned off on another thread, when any call for this monitor
-    /// could wait for that.
-    forcing_off: bool,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -137,7 +134,7 @@ pub struct Landed {
 
 impl FrameLoop {
     pub fn is_ready(&self) -> bool {
-        self.state == FrameState::Idle && !self.forcing_off
+        self.state == FrameState::Idle
     }
 
     pub fn queued(&mut self, locked: bool) {
@@ -167,9 +164,6 @@ impl FrameLoop {
 
     /// A flip landed, possibly one given up on earlier.
     pub fn landed(&mut self) -> Landed {
-        if self.forcing_off {
-            return Landed::default();
-        }
         self.silent_ticks = 0;
         let locked = self.state == FrameState::Flipping { locked: true };
         if let FrameState::Flipping { .. } = self.state {
@@ -186,9 +180,6 @@ impl FrameLoop {
     /// when it has been stuck for another [`STUCK_TICKS`]: a flip under way
     /// is then given up on, and the next frame may be drawn.
     pub fn tick(&mut self) -> bool {
-        if self.forcing_off {
-            return false;
-        }
         self.silent_ticks += 1;
         if !self.silent_ticks.is_multiple_of(STUCK_TICKS) {
             return false;
@@ -205,48 +196,34 @@ impl FrameLoop {
     }
 
     fn may_block(&self) -> bool {
-        self.is_stuck() || self.forcing_off || matches!(self.state, FrameState::Flipping { .. })
+        self.is_stuck() || matches!(self.state, FrameState::Flipping { .. })
     }
 
     /// Whether the monitor may still show a picture: it is on, or was asked to
     /// turn off and has not yet.
     pub fn shows_picture(&self, powered_off: bool) -> bool {
-        !powered_off || self.off_due || self.forcing_off
+        !powered_off || self.off_due
     }
 
-    /// True when a stuck monitor has to be turned off on another thread now:
-    /// it was asked to turn off, or the session is locking and what it shows
-    /// could be the desktop. [`forced_off`](Self::forced_off) must follow.
-    pub fn force_off(&mut self, locking: bool) -> bool {
-        let force = self.is_stuck() && !self.forcing_off && (locking || self.off_due);
-        self.forcing_off |= force;
-        force
+    /// Whether a stuck monitor has to be turned off without waiting for its
+    /// flip: it was asked to turn off, or the session is locking and what it
+    /// shows could be the desktop.
+    pub fn must_turn_off(&self, locking: bool) -> bool {
+        self.is_stuck() && (locking || self.off_due)
     }
 
-    /// The other thread is done. If it failed, [`force_off`](Self::force_off)
-    /// asks again while the monitor stays stuck.
-    pub fn forced_off(&mut self, is_off: bool) {
-        self.forcing_off = false;
+    /// The monitor is off, or the GPU refused to turn it off, which is then
+    /// tried again once it counts as stuck.
+    pub fn turned_off(&mut self, is_off: bool) {
         if is_off {
             self.reset();
-        } else {
-            self.state = FrameState::Idle;
         }
+        self.off_due = !is_off;
     }
 
-    pub fn is_forcing_off(&self) -> bool {
-        self.forcing_off
-    }
-
-    /// The GPU refused to turn the monitor off.
-    pub fn off_refused(&mut self) {
-        self.off_due = true;
-    }
-
-    /// True when the gamma table must wait for [`landed`](Self::landed), also
-    /// when `blocked` by another monitor.
-    pub fn hold_gamma(&mut self, blocked: bool) -> bool {
-        self.gamma_due = blocked || self.may_block();
+    /// True when the gamma table must wait for [`landed`](Self::landed).
+    pub fn hold_gamma(&mut self) -> bool {
+        self.gamma_due = self.may_block();
         self.gamma_due
     }
 
@@ -263,14 +240,14 @@ impl FrameLoop {
     /// be followed by one.
     pub fn power_on(&mut self) -> bool {
         self.off_due = false;
-        if self.forcing_off || matches!(self.state, FrameState::Flipping { .. }) {
+        if let FrameState::Flipping { .. } = self.state {
             return false;
         }
         self.state = FrameState::Idle;
         true
     }
 
-    /// Starts afresh when the session has the display again.
+    /// Starts afresh, as when the session has the display again.
     pub fn reset(&mut self) {
         *self = Self {
             last_timer: self.last_timer,
@@ -428,8 +405,8 @@ mod tests {
             good.queued(false);
             good.landed();
             assert!(!good.tick());
-            assert!(!good.hold_gamma(false));
-            assert!(bad.hold_gamma(false), "writing gamma would block");
+            assert!(!good.hold_gamma());
+            assert!(bad.hold_gamma(), "writing gamma would block");
             assert_eq!(bad.tick(), tick == STUCK_TICKS);
         }
         assert!(bad.is_stuck() && !good.is_stuck());
@@ -437,12 +414,12 @@ mod tests {
         // Drawn again, and the GPU says it is still busy.
         assert!(bad.is_ready());
         bad.wait(false);
-        assert!(bad.is_stuck() && bad.hold_gamma(false) && bad.hold_off());
+        assert!(bad.is_stuck() && bad.hold_gamma() && bad.hold_off());
 
         // The flip lands after all.
         let landed = bad.landed();
         assert!(landed.gamma_due && landed.off_due && !landed.locked);
-        assert!(!bad.is_stuck() && !bad.hold_gamma(false));
+        assert!(!bad.is_stuck() && !bad.hold_gamma());
     }
 
     /// The cable is pulled: every frame fails until the unplug is noticed.
@@ -458,7 +435,7 @@ mod tests {
         }
         frames.wait(false);
         assert!(frames.tick());
-        assert!(frames.force_off(true), "a lock must not wait forever");
+        assert!(frames.must_turn_off(true), "a lock must not wait forever");
 
         let [laptop, pulled] = [1, 2].map(connector);
         let changed = changes(&[laptop], &[laptop, pulled], &mut Vec::new());
@@ -481,20 +458,14 @@ mod tests {
     #[test]
     fn a_lock_waits_until_a_stuck_monitor_is_off() {
         let mut frames = stuck();
-        assert!(!frames.force_off(false), "it may still recover");
-        assert!(frames.force_off(true));
-        assert!(!frames.force_off(true), "once at a time");
-        // Nothing else is asked of it meanwhile, which could wait as well.
-        assert!(!frames.is_ready() && !frames.power_on());
-        assert!(frames.hold_gamma(false) && !frames.tick());
-        assert_eq!(frames.landed(), Landed::default());
-        assert!(frames.shows_picture(true));
+        assert!(!frames.must_turn_off(false), "it may still recover");
+        assert!(frames.must_turn_off(true));
 
-        frames.forced_off(false);
-        assert!(frames.shows_picture(false), "refused, so still on");
-        assert!(frames.is_ready() && frames.force_off(true));
+        frames.turned_off(false);
+        assert!(frames.shows_picture(true), "refused, so still on");
+        assert!(frames.must_turn_off(true));
 
-        frames.forced_off(true);
+        frames.turned_off(true);
         assert!(!frames.shows_picture(true));
         // Input turns it on again, with another chance.
         assert!(frames.power_on() && !frames.is_stuck());
@@ -504,21 +475,13 @@ mod tests {
     fn a_stuck_monitor_turns_off_when_asked() {
         let mut already = stuck();
         assert!(already.hold_off() && already.shows_picture(true));
-        assert!(already.force_off(false));
+        assert!(already.must_turn_off(false));
 
         let mut later = FrameLoop::default();
         later.queued(false);
-        assert!(later.hold_off() && !later.force_off(false));
+        assert!(later.hold_off() && !later.must_turn_off(false));
         while !later.tick() {}
-        assert!(later.force_off(false));
-        later.forced_off(true);
-        assert!(!later.shows_picture(true));
-
-        let mut refusing = FrameLoop::default();
-        assert!(!refusing.hold_off());
-        refusing.off_refused();
-        while !refusing.tick() {}
-        assert!(refusing.force_off(false));
+        assert!(later.must_turn_off(false));
     }
 
     #[test]
