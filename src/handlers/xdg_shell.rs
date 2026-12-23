@@ -61,6 +61,7 @@ impl XdgShellHandler for State {
         };
         let id = self.windows[pos].id;
         self.withdraw_window(id);
+        self.unpin_dialogs_of(id);
         let window = self.windows.remove(pos);
         log_window("window destroyed", window.id.0, &surface);
 
@@ -263,6 +264,7 @@ impl State {
         }
 
         self.space.unmap_elem(&element);
+        self.unpin_dialogs_of(id);
         self.leave_desktop(id);
         // It may come back on another desktop, away from its group.
         self.groups.remove(id);

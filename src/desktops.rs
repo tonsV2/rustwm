@@ -408,6 +408,22 @@ impl State {
         false
     }
 
+    /// Unpins the dialogs of pinned window `id`, which is going away: it comes
+    /// back unpinned if it is mapped again, and they must not stay pinned
+    /// without it.
+    pub fn unpin_dialogs_of(&mut self, id: WindowId) {
+        if !self.desktops.is_pinned(id) {
+            return;
+        }
+        let dialogs: Vec<WindowId> = self
+            .windows
+            .iter()
+            .map(|w| w.id)
+            .filter(|&w| self.desktops.is_pinned(w) && self.ancestors_of(w).contains(&id))
+            .collect();
+        self.desktops.unpin(&dialogs);
+    }
+
     /// Forgets window `id`, unmapped or destroyed, on whichever desktop it is.
     pub fn leave_desktop(&mut self, id: WindowId) {
         self.desktops.remove(id, &mut self.focus);
