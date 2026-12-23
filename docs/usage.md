@@ -14,11 +14,11 @@ The windows stay where they are underneath; the overview is only a picture of th
 
 ### All desktops
 
-A second Super tap within 300 milliseconds of the first zooms the overview out to the [desktops](#desktops), each drawn as a small screen with its windows where they sit. The first tap still opens the overview at once, and a later second tap closes it. The desktops with windows are shown, the current one, which starts out highlighted, and the lowest-numbered empty one, if there is one. Pinned windows appear on every desktop but do not make one count as used, and minimized windows are not drawn. The windows of a desktop not shown are pictured as they last looked.
+A second Super tap within 300 milliseconds of the first zooms the overview out to the [desktops](#desktops), each drawn as a small screen with its windows where they sit. The first tap still opens the overview at once, and a later second tap closes it. The desktops with windows are shown, the current one, which starts out highlighted, and the lowest-numbered empty one, if there is one. Pinned windows appear on every desktop but do not make one count as used, and minimized windows are drawn only when every window of a desktop is minimized. The windows of a desktop not shown are pictured as they last looked.
 
 The arrow keys, Tab or the pointer move the highlight, and Return or a click shows that desktop. `1` to `9` show a desktop directly, also an empty one that is not pictured. Typing anything else goes back to the search. Escape, another Super tap or the top left corner closes the overview without changing desktop. The window shortcuts do nothing while the desktops show.
 
-With several monitors, the desktops show on the one with the pointer, and each is drawn as it looks on that monitor.
+With several monitors, the desktops show on the one with the pointer, and each is drawn across all of them, as they are arranged.
 
 ## Night light
 

@@ -49,7 +49,7 @@ use smithay::{
         channel::{self, Sender},
         timer::{TimeoutAction, Timer},
     },
-    utils::{Logical, Point, Rectangle, Transform},
+    utils::{Logical, Point, Rectangle, Size, Transform},
 };
 use tracing::{debug, info, warn};
 
@@ -154,8 +154,8 @@ pub struct Overview {
     /// stays at the same position instead.
     selected_windows: Vec<WindowId>,
     /// The highlighted desktop while zoomed out to all desktops, `None`
-    /// while not. As with the windows, the highlight stays on it when the
-    /// desktops shown change.
+    /// while not. The highlight stays on it when the desktops shown change,
+    /// and goes to the current one when it is no longer among them.
     selected_desktop: Option<Desktop>,
     /// The installed applications, read when the overview opens.
     apps: Vec<DesktopApp>,
@@ -947,21 +947,30 @@ impl State {
         }
     }
 
+    /// The area the outputs cover together, which a desktop spans.
+    fn desktop_screen(&self) -> Option<Rectangle<i32, Logical>> {
+        self.space
+            .outputs()
+            .filter_map(|output| self.space.output_geometry(output))
+            .reduce(Rectangle::merge)
+    }
+
     /// Lays the desktops to choose from out in `content`, and returns them
     /// with the number of columns.
     fn desktop_items(
         &mut self,
         content: Rectangle<i32, Logical>,
-        screen: (i32, i32),
+        screen: Size<i32, Logical>,
     ) -> (Vec<Placed>, usize) {
         let desktops = self.desktops.choices();
-        if let Some(index) = desktops
-            .iter()
-            .position(|&desktop| Some(desktop) == self.overview.selected_desktop)
-        {
-            self.overview.selected = index;
-        }
-        let (boxes, columns) = grid(desktops.len(), content, screen);
+        let position = |desktop| desktops.iter().position(|&d| d == desktop);
+        self.overview.selected = self
+            .overview
+            .selected_desktop
+            .and_then(position)
+            .or_else(|| position(self.desktops.current()))
+            .unwrap_or(0);
+        let (boxes, columns) = grid(desktops.len(), content, (screen.w, screen.h));
         let items = desktops
             .into_iter()
             .zip(boxes)
@@ -983,7 +992,8 @@ impl State {
         let query = self.overview.query.clone();
         let system = self.offered_system_actions();
         let (items, columns, empty) = if self.overview.shows_desktops() {
-            let (items, columns) = self.desktop_items(content_area(area), screen);
+            let (items, columns) =
+                self.desktop_items(content_area(area), self.desktop_screen()?.size);
             (items, columns, None)
         } else if query.trim().is_empty() {
             // Unmapped windows are left out before the groups are found, so
@@ -1118,7 +1128,7 @@ impl State {
             .to_f64()
             .to_physical(scale)
             .to_i32_round::<i32>();
-        let screen = self.space.output_geometry(output);
+        let desktop_screen = self.desktop_screen();
         let thumbnails: Vec<Thumbnail> = scene
             .items
             .iter()
@@ -1130,7 +1140,7 @@ impl State {
                 }),
                 Item::Desktop { desktop, thumb } => Some(Thumbnail {
                     places: self.desktop_places(*desktop),
-                    screen,
+                    screen: desktop_screen,
                     thumb: *thumb,
                 }),
                 _ => None,

@@ -344,14 +344,21 @@ impl State {
         order
     }
 
-    /// The windows `desktop` shows, front to back, and where each sits, also
-    /// while it is not the current one.
+    /// The windows to picture `desktop` with, front to back, and where each
+    /// sits, also while it is not the current one: the ones it shows, or its
+    /// minimized ones, where they would sit, when it shows none.
     pub fn desktop_places(&self, desktop: Desktop) -> Vec<(WindowId, Option<Point<i32, Logical>>)> {
-        let stack = if desktop == self.desktops.current() {
-            self.stacking_order()
+        let parked = &self.desktops.parked[desktop.0];
+        let (mut stack, focus) = if desktop == self.desktops.current() {
+            (self.stacking_order(), &self.focus)
         } else {
-            self.shown_on(desktop, &self.desktops.parked[desktop.0].stack)
+            (self.shown_on(desktop, &parked.stack), &parked.focus)
         };
+        if stack.is_empty() {
+            let minimized = |id: &WindowId| self.window(*id).is_some_and(|w| w.minimized);
+            stack = focus.order().iter().copied().filter(minimized).collect();
+            stack.reverse();
+        }
         let place = |id: WindowId| {
             self.window(id)
                 .and_then(|w| self.space.element_location(&w.window))
