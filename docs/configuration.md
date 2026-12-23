@@ -44,6 +44,14 @@ Settings live in `~/.config/rustwm/config.toml`. Copy [resources/config.toml](..
 
 The sunset schedule needs no network or location service: the sun's position is worked out from the clock and `latitude` and `longitude`. The screen starts warming when the sun is 3° above the horizon and is fully warm once it is 6° below, and the same in reverse in the morning. Without a location it falls back to `from` and `to`, with a warning in the log. Near the poles in summer or winter the night light stays off or on all day.
 
+## Settings window
+
+"rustwm Settings" in the overview (`rustwm-settings`) changes the output scale, night light, mouse and touchpad, keyboard, panel, on-screen display and a few more settings as you move the controls. Settings that apply after a restart say so. A value rustwm does not accept is not written: the control goes back to the value in the file and the reason shows beside it. Changes made to `config.toml` elsewhere show up in the window, and everything it does not manage, comments included, stays as it is.
+
+The scale is that of the monitor the window is on: its own (`output.monitor.<name>.scale`) if the file sets one or several monitors are connected, and `output.scale` otherwise. "Automatic scale" removes both. The window asks whether to keep a new scale and goes back to the old one after 15 seconds without an answer. Monitor positions, commands, `[autostart]` and the night light's schedule and location are only in the file.
+
+The window needs `python3-gobject`, `gtk4` and `libadwaita`.
+
 ## From the command line
 
 `rustwm` with arguments changes `config.toml` instead of starting the compositor, for scripts and settings programs:
@@ -51,18 +59,18 @@ The sunset schedule needs no network or location service: the sun's position is 
 | Command | What it does |
 | --- | --- |
 | `rustwm config get` | Prints every setting as `section.key = value`, marked `# set` when the file sets it and `# default` otherwise |
-| `rustwm config get --json` | The same as JSON: `{"settings": {...}, "in_file": ["input.natural_scroll", ...]}`. `settings` has every key with its effective value (`null` for an unset `output.scale` or keyboard field); `in_file` lists the keys the file sets, so a program can tell "automatic" from a value that happens to equal the default |
+| `rustwm config get --json` | The same as JSON: `{"settings": {...}, "in_file": ["input.natural_scroll", ...], "warnings": {...}}`. `settings` has every key with its effective value (`null` for an unset `output.scale` or keyboard field); `in_file` lists the keys the file sets, so a program can tell "automatic" from a value that happens to equal the default. `warnings` says what is odd about a value rustwm accepts, by key: a keyboard layout that does not exist or types no Latin letters |
 | `rustwm config set <key> <value>` | Sets `<key>`, written as in the table above (`input.natural_scroll`, `keyboard.layout`), to `<value>`, a TOML value: `true`, `1.25`, `"us"` (strings need the quotes, so in a shell `'"us"'`) |
 | `rustwm config unset <key>` | Removes the key, so it goes back to its default |
 | `rustwm config path` | Prints where `config.toml` is |
 
-`set` and `unset` change only the value they are given: comments, blank lines, the order of keys and settings the command knows nothing about stay as they were, whether the file uses `[input]` tables, dotted keys (`input.natural_scroll = true`) or inline tables (`input = { natural_scroll = true }`). A missing section, file or directory is created. In `[section]` tables the comment lines above a removed key stay; a table left empty goes too, unless it holds a comment or comment lines follow its header. A file with `\r\n` line endings keeps them. The result is checked as rustwm checks the file when it loads it, so a typo in a key, a wrong type or an out of range value (such as `night_light.temperature = 500`) is printed and the file is not touched. The new file replaces the old one in one step (it is written next to it and renamed over it), so rustwm applies it at once and never reads half a file; a read-only `config.toml` is refused. A symlinked `config.toml` has its target replaced, but rustwm only notices that change when the target is in the same directory.
+`set` and `unset` change only the value they are given: comments, blank lines, the order of keys and settings the command knows nothing about stay as they were, whether the file uses `[input]` tables, dotted keys (`input.natural_scroll = true`) or inline tables (`input = { natural_scroll = true }`). A missing section, file or directory is created. In `[section]` tables the comment lines above a removed key stay; a table left empty goes too, unless it holds a comment or comment lines follow its header. A file with `\r\n` line endings keeps them. The result is checked as rustwm checks the file when it loads it, so a typo in a key, a wrong type or an out of range value (such as `night_light.temperature = 500`) is printed and the file is not touched. The new file replaces the old one in one step (it is written next to it and renamed over it), so rustwm applies it at once and never reads half a file; a read-only `config.toml` is refused. A symlinked `config.toml` has its target replaced.
 
 Commands run with `sh -c`, so quoting, `&&` and `$HOME` work as in a terminal. An empty command (`""`) passes the key on to the focused application.
 
 `resources/rustwm-volume` scales every channel of the default speaker by the same factor, so a left/right balance set in the sound settings survives the volume keys (`wpctl set-volume` would set all channels to one level). It stops one step above silence and mutes there instead, since at 0% the balance is lost. `rustwm-session` puts the directory holding it on `PATH`.
 
-Each keyboard field without a setting comes from its `XKB_DEFAULT_*` variable, or else from the system keyboard (`localectl set-x11-keymap dk`, also chosen during installation). A layout that does not exist is logged and replaced by `us`.
+Each keyboard field without a setting comes from its `XKB_DEFAULT_*` variable, or else from the system keyboard (`localectl set-x11-keymap dk`, also chosen during installation). A layout that does not exist is refused by `rustwm config set`; written in the file by hand, it is logged and replaced by `us` at startup, or by the layout in use when the file is saved while rustwm runs.
 
 ## Default apps
 
@@ -75,7 +83,7 @@ ln -s /usr/share/applications/gnome-mimeapps.list ~/.local/share/applications/ru
 
 Choices you made yourself in `~/.config/mimeapps.list` (Open With → Set as default) still come first.
 
-GNOME Settings starts from the overview, and its Sound, Bluetooth, Wi-Fi and similar panels work. The Bluetooth panel and the airplane mode switches need `gsd-rfkill` from gnome-settings-daemon, which GNOME only starts in its own session, so rustwm starts it and stops it on exit; without gnome-settings-daemon installed, Settings shows no Bluetooth panel. Its display, mouse and keyboard panels configure GNOME's compositor, not rustwm; use `config.toml` for those. Settings that apps read themselves (dark style, fonts, text size) are stored in dconf and apply from either.
+GNOME Settings starts from the overview, and its Sound, Bluetooth, Wi-Fi and similar panels work. The Bluetooth panel and the airplane mode switches need `gsd-rfkill` from gnome-settings-daemon, which GNOME only starts in its own session, so rustwm starts it and stops it on exit; without gnome-settings-daemon installed, Settings shows no Bluetooth panel. Its display, mouse and keyboard panels configure GNOME's compositor, not rustwm; use rustwm Settings or `config.toml` for those. Settings that apps read themselves (dark style, fonts, text size) are stored in dconf and apply from either.
 
 ## Dark style
 
