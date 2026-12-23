@@ -20,6 +20,7 @@ from gi.repository import Adw, Gio, GLib, Gtk  # noqa: E402
 
 APP_ID = "rustwm.settings"  # StartupWMClass in rustwm-settings.desktop
 WRITE_INTERVAL_MS = 150
+KEEP_SCALE_SECONDS = 15
 RESTART = "Applies after restarting rustwm"
 
 
@@ -47,6 +48,15 @@ def toml_literal(value):
     return json.dumps(value)
 
 
+def write_all(values):
+    """Sets each setting to its value, and takes those with None out of the file."""
+    for key, value in values.items():
+        if value is None:
+            rustwm_config("unset", key)
+        else:
+            rustwm_config("set", key, toml_literal(value))
+
+
 def lookup(settings, key):
     for name in key.split("."):
         settings = settings[name]
@@ -59,10 +69,10 @@ def summary(error):
     return lines[0] if len(lines) == 1 else f"{lines[0]}: {lines[-1]}"
 
 
-def scale_key(in_file, connectors):
-    """The setting that decides the scale: a connected monitor's own, if the file has one."""
-    own = (f"output.monitor.{name}.scale" for name in connectors)
-    return next((key for key in own if key in in_file), "output.scale")
+def scale_key(in_file, connector, several):
+    """The setting to change for the scale of the monitor on `connector`: its own if the file has one or there are several monitors."""
+    own = f"output.monitor.{connector}.scale"
+    return own if own in in_file or (connector and several) else "output.scale"
 
 
 class Setting:
@@ -72,6 +82,8 @@ class Setting:
         self.key = key
         self.row = row
         self.note = note
+        self.error = ""
+        self.warning = ""
         self.shown = None
         self.dirty = False
         self.loading = False
@@ -86,16 +98,18 @@ class Setting:
     def show(self, value):
         raise NotImplementedError
 
-    def load(self, settings, in_file):
-        self.show(lookup(settings, self.key))
+    def load(self, config):
+        self.show(lookup(config["settings"], self.key))
 
-    def refresh(self, settings, in_file):
+    def refresh(self, config):
         if self.dirty:
             return
         self.loading = True
-        self.load(settings, in_file)
+        self.load(config)
         self.shown = self.value()
         self.loading = False
+        self.warning = config["warnings"].get(self.key, "")
+        self.describe()
 
     def write(self):
         rustwm_config("set", self.key, toml_literal(self.value()))
@@ -134,15 +148,18 @@ class Setting:
         if not self.dirty:
             return True
         self.commit()
-        return not self.row.has_css_class("error")
+        return not self.error
 
     def show_error(self, error):
-        self.row.set_subtitle(error or self.note)
+        self.error = error
+        self.describe()
         if error:
-            self.row.add_css_class("error")
             self.row.announce(error, Gtk.AccessibleAnnouncementPriority.HIGH)
-        else:
-            self.row.remove_css_class("error")
+
+    def describe(self):
+        self.row.set_subtitle(self.error or self.warning or self.note)
+        for css_class, on in {"error": self.error, "warning": self.warning and not self.error}.items():
+            (self.row.add_css_class if on else self.row.remove_css_class)(css_class)
 
 
 class Switch(Setting):
@@ -251,43 +268,55 @@ class Text(Setting):
             super().write()
 
 
-def connectors(widget):
-    return [monitor.get_connector() for monitor in widget.get_display().get_monitors()]
+class MonitorScale:
+    """What the two rows for the scale share: the monitor the window is on, and going back from a scale that does not fit."""
+
+    def load(self, config):
+        in_file = config["in_file"]
+        display = self.row.get_display()
+        monitors = display.get_monitors()
+        native = self.row.get_native()
+        surface = native.get_surface() if native else None
+        monitor = (surface and display.get_monitor_at_surface(surface)) or monitors.get_item(0)
+        connector = monitor.get_connector() if monitor else None
+        self.key = scale_key(in_file, connector, monitors.get_n_items() > 1)
+        self.old = {
+            key: lookup(config["settings"], key) if key in in_file else None for key in {self.key, "output.scale"}
+        }
+        self.current = round(surface.get_scale(), 2) if surface else 1.0
+        self.note = f"Of the monitor on {connector}" if connector else ""
+        self.show_scale(self.old[self.key] or self.old["output.scale"])
+
+    def ask_to_keep(self):
+        self.row.get_root().ask_to_keep_scale(self.old)
 
 
-def current_scale(widget):
-    native = widget.get_native()
-    surface = native.get_surface() if native else None
-    return round(surface.get_scale(), 2) if surface else 1.0
-
-
-class AutomaticScale(Switch):
+class AutomaticScale(MonitorScale, Switch):
     def __init__(self):
-        super().__init__("output.scale", "Automatic scale", "From the monitor's pixel density")
-        self.in_file = []
+        super().__init__("output.scale", "Automatic scale")
 
-    def load(self, settings, in_file):
-        self.in_file = in_file
-        self.show(scale_key(in_file, connectors(self.row)) not in in_file)
+    def show_scale(self, scale):
+        self.show(scale is None)
 
     def write(self):
         if self.value():
-            own = scale_key(self.in_file, connectors(self.row))
-            for key in {own, "output.scale"}:
-                rustwm_config("unset", key)
+            write_all(dict.fromkeys(self.old))
+            self.ask_to_keep()
         else:
-            rustwm_config("set", self.key, toml_literal(current_scale(self.row)))
+            write_all({self.key: self.current})
 
 
-class Scale(Number):
+class Scale(MonitorScale, Number):
     def __init__(self):
-        super().__init__("output.scale", "Scale", 1, 4, 0.25, digits=2)
+        super().__init__("output.scale", "Scale", 1, 3, 0.25, digits=2)
 
-    def load(self, settings, in_file):
-        self.key = scale_key(in_file, connectors(self.row))
-        automatic = self.key not in in_file
-        self.row.set_sensitive(not automatic)
-        self.show(current_scale(self.row) if automatic else lookup(settings, self.key))
+    def show_scale(self, scale):
+        self.row.set_sensitive(scale is not None)
+        self.show(scale or self.current)
+
+    def write(self):
+        super().write()
+        self.ask_to_keep()
 
 
 def pages():
@@ -423,6 +452,8 @@ class Window(Adw.ApplicationWindow):
         self.set_size_request(360, 300)
         self.settings = []
         self.reload_timer = 0
+        self.scale_timer = 0
+        self.monitors = {}
 
         views = Adw.ViewStack()
         for name, icon, groups in pages():
@@ -486,9 +517,44 @@ class Window(Adw.ApplicationWindow):
             path.touch()
             Gio.Subprocess.new(["xdg-open", str(path)], Gio.SubprocessFlags.NONE)
         except (ConfigError, OSError, GLib.Error) as err:
-            dialog = Adw.AlertDialog(heading="Cannot open config.toml", body=str(err))
-            dialog.add_response("close", "Close")
-            dialog.present(self)
+            self.alert("Cannot open config.toml", err)
+
+    def alert(self, heading, error):
+        dialog = Adw.AlertDialog(heading=heading, body=summary(error))
+        dialog.add_response("close", "Close")
+        dialog.present(self)
+
+    def ask_to_keep_scale(self, old):
+        """Goes back to the `old` settings unless told to keep the new ones, as the window may no longer fit the screen."""
+        if self.scale_timer:
+            GLib.source_remove(self.scale_timer)
+        else:
+            self.old_scale = old
+            self.scale_dialog = Adw.AlertDialog(
+                heading="Keep this scale?",
+                body=f"The old scale comes back after {KEEP_SCALE_SECONDS} seconds.",
+                close_response="revert",
+            )
+            self.scale_dialog.add_response("revert", "Go Back")
+            self.scale_dialog.add_response("keep", "Keep")
+            self.scale_dialog.connect("response", self.on_scale_answer)
+            self.scale_dialog.present(self)
+        self.scale_timer = GLib.timeout_add_seconds(KEEP_SCALE_SECONDS, self.on_scale_timeout)
+
+    def on_scale_timeout(self):
+        self.scale_dialog.close()
+        return GLib.SOURCE_CONTINUE  # on_scale_answer removed the timer
+
+    def on_scale_answer(self, _dialog, response):
+        GLib.source_remove(self.scale_timer)
+        self.scale_timer = 0
+        if response == "keep":
+            return
+        try:
+            write_all(self.old_scale)
+        except ConfigError as err:
+            self.alert("Cannot go back to the old scale", err)
+        self.refresh()
 
     def refresh(self, *_):
         try:
@@ -498,29 +564,35 @@ class Window(Adw.ApplicationWindow):
             self.stack.set_visible_child_name("problem")
             return
         for setting in self.settings:
-            setting.refresh(config["settings"], config["in_file"])
+            setting.refresh(config)
         self.stack.set_visible_child_name("settings")
 
     def watch_file(self):
+        """Watches config.toml and, if it is a symlink, the file it leads to."""
         try:
-            path = rustwm_config("path").strip()
+            path = Path(rustwm_config("path").strip())
         except ConfigError:
             return
-        self.monitor = Gio.File.new_for_path(path).monitor_file(Gio.FileMonitorFlags.NONE)
-        self.monitor.connect("changed", self.on_file_changed)
+        for path in {path, path.resolve()} - self.monitors.keys():
+            monitor = Gio.File.new_for_path(str(path)).monitor_file(Gio.FileMonitorFlags.NONE)
+            monitor.connect("changed", self.reload_soon)
+            self.monitors[path] = monitor
 
-    def on_file_changed(self, *_):
-        """A save comes as several events; one refresh follows them."""
+    def reload_soon(self, *_):
+        """One refresh for the several events of a save."""
         if not self.reload_timer:
             self.reload_timer = GLib.timeout_add(100, self.reload)
 
     def reload(self):
         self.reload_timer = 0
+        self.watch_file()
         self.refresh()
         return GLib.SOURCE_REMOVE
 
     def on_realize(self, *_):
-        self.get_surface().connect("notify::scale", self.refresh)
+        for event in ("notify::scale", "enter-monitor", "leave-monitor"):
+            self.get_surface().connect(event, self.reload_soon)
+        self.get_display().get_monitors().connect("items-changed", self.reload_soon)
 
     def on_close(self, *_):
         """Stays open to show the error when the last change is refused."""

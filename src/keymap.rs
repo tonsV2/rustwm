@@ -30,6 +30,42 @@ pub fn resolve(config: &KeyboardConfig) -> Names {
 
 /// Whether libxkbcommon finds a keymap for `names`.
 pub fn exists(names: &Names) -> bool {
+    compile(names).is_some()
+}
+
+pub fn missing(names: &Names) -> String {
+    format!(
+        "there is no keyboard with layout {:?}, variant {:?} and model {:?}",
+        names.layout, names.variant, names.model
+    )
+}
+
+/// What will surprise someone who types with `names`, if anything.
+pub fn warning(names: &Names) -> Option<String> {
+    let Some(keymap) = compile(names) else {
+        return Some(missing(names));
+    };
+    (!types_latin(&keymap)).then(|| {
+        "No layout here types Latin letters, which passwords and commands may need. \
+         Add one and a way to switch, such as us,ru with grp:alt_shift_toggle"
+            .to_string()
+    })
+}
+
+/// Whether a key gives "a" without Shift in one of the layouts.
+fn types_latin(keymap: &xkb::Keymap) -> bool {
+    (keymap.min_keycode().raw()..=keymap.max_keycode().raw())
+        .map(xkb::Keycode::new)
+        .any(|key| {
+            (0..keymap.num_layouts_for_key(key)).any(|layout| {
+                keymap
+                    .key_get_syms_by_level(key, layout, 0)
+                    .contains(&xkb::Keysym::a)
+            })
+        })
+}
+
+fn compile(names: &Names) -> Option<xkb::Keymap> {
     let mut context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
     context.set_log_level(xkb::LogLevel::Critical);
     let options = (!names.options.is_empty()).then(|| names.options.clone());
@@ -42,7 +78,6 @@ pub fn exists(names: &Names) -> bool {
         options,
         xkb::KEYMAP_COMPILE_NO_FLAGS,
     )
-    .is_some()
 }
 
 fn resolve_with(
@@ -166,6 +201,23 @@ mod tests {
         let names = resolve_with(&config, var, || panic!("system read"));
         assert_eq!(names.layout, "");
         assert_eq!(names.options, "caps:escape");
+    }
+
+    #[test]
+    fn layouts_without_latin_letters_are_warned_about() {
+        let warning = |layout: &str| {
+            warning(&Names {
+                layout: layout.into(),
+                ..Default::default()
+            })
+        };
+        for layout in ["us", "dk", "fr", "us,ru", "ru,us"] {
+            assert_eq!(warning(layout), None, "{layout}");
+        }
+        for layout in ["ru", "gr", "ru,ua"] {
+            assert!(warning(layout).unwrap().contains("Latin"), "{layout}");
+        }
+        assert!(warning("nowhere").unwrap().contains("no keyboard"));
     }
 
     #[test]

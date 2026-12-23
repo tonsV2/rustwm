@@ -8,6 +8,7 @@
 //! (see [`crate::reload`]), so a change applies at once.
 
 use std::{
+    collections::BTreeMap,
     fs::{self, File},
     io::{self, Write},
     path::{Path, PathBuf},
@@ -30,6 +31,8 @@ pub struct Settings {
     /// caller can tell a default (for example the automatic output scale)
     /// from a value that happens to equal it.
     pub in_file: Vec<String>,
+    /// What is odd about settings rustwm accepts, by dotted key.
+    pub warnings: BTreeMap<&'static str, String>,
 }
 
 /// The settings in `text`, the contents of `config.toml`.
@@ -44,7 +47,15 @@ pub fn settings(text: &str) -> Result<Settings, String> {
         }
     }
     in_file.sort();
-    Ok(Settings { settings, in_file })
+    let warnings = keymap::warning(&keymap::resolve(&settings.keyboard))
+        .map(|warning| ("keyboard.layout", warning))
+        .into_iter()
+        .collect();
+    Ok(Settings {
+        settings,
+        in_file,
+        warnings,
+    })
 }
 
 /// The settings as `key = value` lines, for people reading a terminal.
@@ -292,7 +303,7 @@ fn write_new_file(path: &Path, text: &str, permissions: Option<fs::Permissions>)
 
 /// The file a symlinked `config.toml` points at, so writing replaces that
 /// file rather than the link.
-fn real_path(path: &Path) -> PathBuf {
+pub fn real_path(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
@@ -320,10 +331,7 @@ fn check_keymap(old: &KeyboardConfig, new: &KeyboardConfig) -> Result<(), String
     if keymap::exists(&names) || !keymap::exists(&keymap::resolve(old)) {
         return Ok(());
     }
-    Err(format!(
-        "there is no keyboard with layout {:?}, variant {:?} and model {:?}",
-        names.layout, names.variant, names.model
-    ))
+    Err(keymap::missing(&names))
 }
 
 fn key_path(key: &str) -> Result<Vec<String>, String> {

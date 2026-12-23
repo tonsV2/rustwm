@@ -24,11 +24,12 @@ class SettingsTest(unittest.TestCase):
         self.assertIsNone(app.lookup(settings, "output.scale"))
         self.assertEqual(app.lookup(settings, "output.monitor.DP-1.scale"), 1.5)
 
-    def test_a_connected_monitors_own_scale_wins(self):
+    def test_scale_is_that_of_the_windows_monitor(self):
         in_file = ["output.monitor.DP-1.scale", "output.scale"]
-        self.assertEqual(app.scale_key(in_file, ["DP-1"]), "output.monitor.DP-1.scale")
-        self.assertEqual(app.scale_key(in_file, ["eDP-1"]), "output.scale")
-        self.assertEqual(app.scale_key([], ["DP-1"]), "output.scale")
+        self.assertEqual(app.scale_key(in_file, "DP-1", False), "output.monitor.DP-1.scale")
+        self.assertEqual(app.scale_key(in_file, "eDP-1", False), "output.scale")
+        self.assertEqual(app.scale_key(in_file, "eDP-1", True), "output.monitor.eDP-1.scale")
+        self.assertEqual(app.scale_key([], None, True), "output.scale")
 
     def test_errors_are_summed_up_on_one_line(self):
         self.assertEqual(app.summary("config.toml is read-only"), "config.toml is read-only")
