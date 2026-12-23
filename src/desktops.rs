@@ -523,7 +523,7 @@ impl State {
 
     /// Window `id` and the windows of the current desktop that move with it,
     /// most recently used first: dialogs with their window, a group whole.
-    fn moving_with(&self, id: WindowId) -> Vec<WindowId> {
+    pub fn moving_with(&self, id: WindowId) -> Vec<WindowId> {
         let order = self.focus.order();
         let mut moving = vec![id];
         // A group brings in its members' dialogs, and a dialog can be in a

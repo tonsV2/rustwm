@@ -171,6 +171,11 @@ pub enum Action {
     /// Move the focused window to another desktop (Super+Shift+1 to
     /// Super+Shift+9).
     MoveToDesktop(Desktop),
+    /// Move the focused window to the output on its right, or left
+    /// (Super+Shift+Right and Super+Shift+Left).
+    MoveToOutput {
+        right: bool,
+    },
     /// Pin the focused window to every desktop, or unpin it (Super+p).
     TogglePin,
     /// Group the snapped windows on screen (Super+g).
@@ -446,6 +451,8 @@ impl Bindings {
                     first_in_hold,
                 })
             }
+            Key::Arrow(Direction::Left) => Some(Action::MoveToOutput { right: false }),
+            Key::Arrow(Direction::Right) => Some(Action::MoveToOutput { right: true }),
             Key::Char('g') if mods.shift => Some(Action::Ungroup),
             Key::Digit(n) if mods.shift => Desktop::from_number(n).map(Action::MoveToDesktop),
             Key::Char('s') if mods.shift => Some(Action::ScreenshotOverlay { area: true }),
@@ -873,6 +880,12 @@ mod tests {
                 Key::Digit(3),
                 shift_logo,
                 Action::MoveToDesktop(desktop(3)),
+            ),
+            (
+                LEFT,
+                Key::Arrow(Direction::Left),
+                shift_logo,
+                Action::MoveToOutput { right: false },
             ),
             (
                 LEFT,

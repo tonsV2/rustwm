@@ -168,11 +168,17 @@ impl State {
                 parent = None;
                 continue;
             }
-            let size = window.window.geometry().size;
+            let mut size = window.window.geometry().size;
             let place = match (window.fullscreen, window.layout, parent) {
-                (true, _, _) => self.space.output_geometry(&window.output)?.loc,
+                // The client may not have taken on the size of its place yet.
+                (true, _, _) => {
+                    let geometry = self.space.output_geometry(&window.output)?;
+                    size = geometry.size;
+                    geometry.loc
+                }
                 (false, Some(layout), _) => {
                     let slot = layout.geometry(self.usable_area(&window.output)?);
+                    size = (slot.width, slot.height).into();
                     (slot.x, slot.y).into()
                 }
                 (false, None, Some((parent, geometry))) => {
