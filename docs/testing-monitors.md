@@ -34,4 +34,4 @@ With one monitor first, then with all of them:
 
 ## Send
 
-`logs/rustwm.log` from that checkout, copied before the next start (which keeps only one older log, `logs/rustwm.log.old`), with which step went wrong and at what time. If a monitor froze or stayed black, add the kernel's messages: `journalctl -k -b > logs/kernel.log`. Useful lines are `output added`, `failed to set up monitor`, `no free display controller` and `monitor shows no frames`.
+`logs/rustwm.log` from that checkout, copied before the next start (which keeps only one older log, `logs/rustwm.log.old`), with which step went wrong and at what time. If a monitor froze or stayed black, add the kernel's messages: `journalctl -k -b > logs/kernel.log`. Useful lines are `output added`, `failed to set up monitor`, `no free display controller`, `monitor shows no frames` and `stuck monitor turned off`.
