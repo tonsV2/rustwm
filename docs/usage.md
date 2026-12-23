@@ -56,6 +56,20 @@ In a group only the minimized window hides, and the group's preview shows the ot
 
 In the overview `Super+h` minimizes the highlighted window and leaves the overview open. Minimize and full screen are the only window buttons rustwm supports, and it says so to apps (`wm_capabilities`), so GTK 4 apps leave out their maximize button. A minimized video does not keep the screen from locking, and a share of a minimized window pauses until it is back.
 
+## Taskbars
+
+A bar with a taskbar, such as Waybar's `wlr/taskbar` module, can list the open windows and focus, close, minimize or maximize them or make them full screen (`wlr-foreign-toplevel-management`). The panel rustwm comes with has none; to add one, put `"wlr/taskbar"` in a module list of your own `~/.config/rustwm/waybar/config.jsonc` and give it actions:
+
+```jsonc
+"wlr/taskbar": {
+    "on-click": "activate",
+    "on-click-middle": "close",
+    "on-click-right": "minimize"
+}
+```
+
+Focusing a window from a taskbar brings it back if it was minimized and closes the overview. A window is marked maximized when it fills the space beside the panel; un-maximizing does nothing, since windows have no floating size to go back to. Taskbars can do nothing while the screen is locked or the Log Out, Restart or Power Off dialog is open, and Flatpak apps cannot use the protocol at all.
+
 ## Dialogs
 
 A dialog opens centred over the window it belongs to and moves with it when that window is snapped. A modal dialog, one its window waits on (marked through `xdg-dialog`, as GTK 4 does), also stays above its window and takes the focus whenever the window would get it: clicking the window, picking it in the overview or with Alt+Tab brings the dialog forward with its window behind it. In Alt+Tab a group's thumbnail shows the modal dialogs its windows wait on too, where they sit on the screen, with their titles among the group's; in the overview a dialog keeps a preview of its own.
@@ -135,7 +149,7 @@ Any app connected to rustwm can do this, except Flatpak apps (see below).
 
 ## Screenshots and screen sharing
 
-rustwm lets outside tools read the screen through the wlr-screencopy and ext-image-copy-capture protocols, and a single window through ext-image-copy-capture, with the windows listed through ext-foreign-toplevel-list. It has no capture interface of its own. Any app connected to rustwm can use these protocols, as on other wlroots-style desktops: it can read window titles, and capture a window's contents even while other windows cover it. Flatpak apps cannot: Flatpak (1.15.6 and later) connects them through a socket of its own (`security-context`), and rustwm hides screen capture, the window list, the screen lock, monitor power, idle notification, layer-shell, virtual keyboards and pointers, and clipboard access without a window (data control) from every app that comes in that way. They share the screen through the desktop portal, which asks first. A Flatpak app allowed X11 (`--socket=x11`) runs through xwayland-satellite instead, where, as on any X server, it can watch the other X11 apps, though not the Wayland ones.
+rustwm lets outside tools read the screen through the wlr-screencopy and ext-image-copy-capture protocols, and a single window through ext-image-copy-capture, with the windows listed through ext-foreign-toplevel-list. It has no capture interface of its own. Any app connected to rustwm can use these protocols, as on other wlroots-style desktops: it can read window titles, and capture a window's contents even while other windows cover it. Flatpak apps cannot: Flatpak (1.15.6 and later) connects them through a socket of its own (`security-context`), and rustwm hides screen capture, the window lists and window control, the screen lock, monitor power, idle notification, layer-shell, virtual keyboards and pointers, and clipboard access without a window (data control) from every app that comes in that way. They share the screen through the desktop portal, which asks first. A Flatpak app allowed X11 (`--socket=x11`) runs through xwayland-satellite instead, where, as on any X server, it can watch the other X11 apps, though not the Wayland ones.
 
 Screenshots use [grim](https://gitlab.freedesktop.org/emersion/grim), and [slurp](https://github.com/emersion/slurp) to select an area:
 
