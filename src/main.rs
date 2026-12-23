@@ -5,6 +5,7 @@ mod commands;
 mod config;
 mod control;
 mod cursor;
+mod desktops;
 mod dialog;
 mod end_session;
 mod fade;
