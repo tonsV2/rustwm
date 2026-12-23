@@ -27,6 +27,7 @@ mod overview;
 mod panel;
 mod reload;
 mod rfkill;
+mod screenshot;
 mod security;
 mod session;
 mod state;
@@ -202,8 +203,8 @@ fn main() -> anyhow::Result<()> {
 /// This blocks the signals for the thread and reads them from a file
 /// descriptor instead, so it must run before any other thread starts;
 /// threads started later inherit the block and leave the signals to this
-/// one. Programs rustwm starts get an empty mask again from Rust's
-/// `Command`.
+/// one. Programs rustwm starts with `ChildEnv::apply` get an empty mask
+/// again.
 fn stop_on_signals(event_loop: &EventLoop<'static, State>) -> anyhow::Result<()> {
     let signals = Signals::new(&[Signal::SIGTERM, Signal::SIGINT, Signal::SIGHUP])
         .context("failed to watch for signals")?;

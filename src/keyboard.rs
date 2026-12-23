@@ -34,8 +34,23 @@ pub enum Key {
     Other,
 }
 
-/// Brightness, volume and Print keys. The compositor has no audio, power
-/// or screenshot logic of its own; each runs a configurable outside command.
+impl Key {
+    /// The outside command the key runs with `mods` held. Shift+Print and
+    /// Alt+Print run none.
+    pub fn outside_command(self, mods: Mods) -> Option<Command> {
+        match self {
+            Key::Command(command) => match command_action(command, mods) {
+                Action::Run(command) => Some(command),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+}
+
+/// Brightness, volume and Print keys. The compositor has no audio or power
+/// logic of its own; each runs a configurable outside command, except
+/// Shift+Print and Alt+Print (see [`Shot`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Command {
     BrightnessUp,
@@ -57,6 +72,15 @@ impl Command {
             Command::VolumeMute | Command::MicMute | Command::Screenshot
         )
     }
+}
+
+/// What a screenshot rustwm takes itself shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shot {
+    /// The output under the pointer (Shift+Print).
+    Screen,
+    /// The focused window (Alt+Print).
+    Window,
 }
 
 /// Applications started with a Super shortcut, each through a configurable
@@ -132,6 +156,8 @@ pub enum Action {
     SwitchVt(i32),
     /// Run the outside command bound to a brightness, volume or Print key.
     Run(Command),
+    /// Save a screenshot at once.
+    Screenshot(Shot),
     /// Start an application with a Super shortcut.
     Spawn(App),
     /// Ask the focused window to close (Super+q).
@@ -365,7 +391,7 @@ impl Bindings {
             Key::SwitchVt(vt) => Some(Action::SwitchVt(vt)),
             // With any modifiers, and while switching, since these keys
             // mean nothing else.
-            Key::Command(command) => Some(Action::Run(command)),
+            Key::Command(command) => Some(command_action(command, mods)),
             _ => None,
         };
         self.consume(keycode, action)
@@ -427,6 +453,24 @@ impl Bindings {
     }
 }
 
+/// What a brightness, volume or Print key does. Only Print looks at the
+/// modifiers: with just Shift or just Alt, rustwm takes the screenshot itself.
+fn command_action(command: Command, mods: Mods) -> Action {
+    let shift = Mods {
+        shift: true,
+        ..Mods::default()
+    };
+    let alt = Mods {
+        alt: true,
+        ..Mods::default()
+    };
+    match command {
+        Command::Screenshot if mods == shift => Action::Screenshot(Shot::Screen),
+        Command::Screenshot if mods == alt => Action::Screenshot(Shot::Window),
+        command => Action::Run(command),
+    }
+}
+
 /// What Super plus `key`, with no other modifier, does.
 fn super_action(key: Key) -> Option<Action> {
     if let Some(app) = App::for_key(key, false) {
@@ -458,7 +502,7 @@ fn overview_action(key: Key, mods: Mods, text: bool) -> Option<Action> {
     let edit = |edit: Edit| Some(Action::OverviewEdit(edit));
     match key {
         Key::SwitchVt(vt) => Some(Action::SwitchVt(vt)),
-        Key::Command(command) => Some(Action::Run(command)),
+        Key::Command(command) => Some(command_action(command, mods)),
         Key::Backspace if mods.ctrl && mods.alt => Some(Action::Quit),
         Key::Backspace if ctrl => edit(Edit::DeleteWordBack),
         Key::Delete if ctrl => edit(Edit::DeleteWordForward),
@@ -491,7 +535,7 @@ fn menu_action(key: Key, mods: Mods) -> Option<Action> {
     match key {
         Key::Backspace if mods.ctrl && mods.alt => Some(Action::Quit),
         Key::SwitchVt(vt) => Some(Action::SwitchVt(vt)),
-        Key::Command(command) => Some(Action::Run(command)),
+        Key::Command(command) => Some(command_action(command, mods)),
         _ => None,
     }
 }
@@ -506,7 +550,7 @@ fn dialog_action(key: Key, mods: Mods) -> Option<Action> {
     match key {
         Key::Backspace if mods.ctrl && mods.alt => Some(Action::Quit),
         Key::SwitchVt(vt) => Some(Action::SwitchVt(vt)),
-        Key::Command(command) => Some(Action::Run(command)),
+        Key::Command(command) => Some(command_action(command, mods)),
         _ if mods.ctrl || mods.alt || mods.logo => None,
         Key::Escape => Some(Action::DialogCancel),
         Key::Return => Some(Action::DialogPress),
@@ -610,6 +654,13 @@ mod tests {
     fn alt() -> Mods {
         Mods {
             alt: true,
+            ..Mods::default()
+        }
+    }
+
+    fn shift() -> Mods {
+        Mods {
+            shift: true,
             ..Mods::default()
         }
     }
@@ -1543,11 +1594,62 @@ mod tests {
             Outcome::intercept(None)
         );
         // Captures are refused while locked, so Print goes to the lock
-        // screen rather than running grim.
-        assert_eq!(
-            b.key(PRINT, Key::Command(Command::Screenshot), true, none()),
-            Outcome::forward(None)
-        );
+        // screen rather than taking a screenshot.
+        for mods in [none(), shift(), alt()] {
+            assert_eq!(
+                b.key(PRINT, Key::Command(Command::Screenshot), true, mods),
+                Outcome::forward(None),
+                "{mods:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn print_with_shift_or_alt_takes_a_screenshot() {
+        let print = Key::Command(Command::Screenshot);
+        let cases = [
+            (none(), Action::Run(Command::Screenshot)),
+            (shift(), Action::Screenshot(Shot::Screen)),
+            (alt(), Action::Screenshot(Shot::Window)),
+            (ctrl_alt(), Action::Run(Command::Screenshot)),
+            (logo(), Action::Run(Command::Screenshot)),
+        ];
+        let desktop = Bindings::default;
+        let overview = || Bindings {
+            overview: true,
+            ..Bindings::default()
+        };
+        let menu = || Bindings {
+            overview: true,
+            overview_menu: true,
+            ..Bindings::default()
+        };
+        let dialog = || Bindings {
+            dialog: true,
+            ..Bindings::default()
+        };
+        for mut b in [desktop(), overview(), menu(), dialog()] {
+            for (mods, action) in cases {
+                assert_eq!(
+                    b.key(PRINT, print, true, mods),
+                    Outcome::intercept(Some(action)),
+                    "{mods:?} {b:?}"
+                );
+                assert_eq!(b.key(PRINT, print, false, mods), Outcome::intercept(None));
+            }
+        }
+        assert!(!Action::Screenshot(Shot::Screen).repeats());
+    }
+
+    #[test]
+    fn only_plain_print_runs_an_outside_command() {
+        let print = Key::Command(Command::Screenshot);
+        assert_eq!(print.outside_command(none()), Some(Command::Screenshot));
+        assert_eq!(print.outside_command(shift()), None);
+        assert_eq!(print.outside_command(alt()), None);
+        let volume = Key::Command(Command::VolumeUp);
+        assert_eq!(volume.outside_command(shift()), Some(Command::VolumeUp));
+        assert_eq!(Key::Return.outside_command(none()), None);
     }
 
     #[test]

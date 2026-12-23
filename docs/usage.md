@@ -104,7 +104,7 @@ While locked:
 - Locking cancels a Log Out, Restart or Power Off dialog, its countdown and any wait for windows to close, unless logind has already been asked to act, and so does switching to another virtual terminal or user, so nothing closes windows or powers off for someone who is not there. The screen turning off cancels the dialog while it counts down or shows an error, but not the wait for windows after confirming, which only goes ahead when you close the last one.
 - The window keys are off, and so is `Ctrl+Alt+Backspace`, which would otherwise quit past the lock. `Ctrl+Alt+F1`…`F12` (VT switching) and the brightness and volume keys still work.
 - If swaylock crashes, the screen stays black and locked. From another console than rustwm's (a free text console, or GNOME's terminal if it runs alongside), run `WAYLAND_DISPLAY=wayland-1 setsid -f swaylock -f` (the `ready` line in `logs/rustwm.log` names the socket) to get a lock screen back, then switch back to rustwm and unlock.
-- Screen captures are refused: a screen share pauses on its last frame from before the lock, and screenshots (including Print) fail.
+- Screen captures are refused: a screen share pauses on its last frame from before the lock, and screenshots (including Print, with or without Shift or Alt) fail.
 - Unlocking returns focus to the window that had it.
 
 A video player or browser playing video can keep the screen from locking and turning off (idle-inhibit) while its window is shown.
@@ -149,16 +149,18 @@ Any app connected to rustwm can do this, except Flatpak apps (see below).
 
 ## Screenshots and screen sharing
 
-rustwm lets outside tools read the screen through the wlr-screencopy and ext-image-copy-capture protocols, and a single window through ext-image-copy-capture, with the windows listed through ext-foreign-toplevel-list. It has no capture interface of its own. Any app connected to rustwm can use these protocols, as on other wlroots-style desktops: it can read window titles, and capture a window's contents even while other windows cover it. Flatpak apps cannot: Flatpak (1.15.6 and later) connects them through a socket of its own (`security-context`), and rustwm hides screen capture, the window lists and window control, the screen lock, monitor power, idle notification, layer-shell, virtual keyboards and pointers, and clipboard access without a window (data control) from every app that comes in that way. They share the screen through the desktop portal, which asks first. A Flatpak app allowed X11 (`--socket=x11`) runs through xwayland-satellite instead, where, as on any X server, it can watch the other X11 apps, though not the Wayland ones.
+`Shift+Print` saves the screen the pointer is on and `Alt+Print` the focused window, or the highlighted one in the overview, at its own size and without the windows covering it. rustwm takes these itself, without the pointer, at the monitor's full resolution. Each is saved as `Screenshot From <date> <time>.png` in `Screenshots` in your pictures directory, or in `screenshot.directory` from the [configuration](configuration.md), and copied to the clipboard as an image, where it stays until you copy something else. A notification shows the picture; clicking it within ten minutes opens the file. A screenshot that cannot be taken, such as `Alt+Print` on a minimized window highlighted in the overview, says why in a notification.
 
-Screenshots use [grim](https://gitlab.freedesktop.org/emersion/grim), and [slurp](https://github.com/emersion/slurp) to select an area:
+rustwm also lets outside tools read the screen through the wlr-screencopy and ext-image-copy-capture protocols, and a single window through ext-image-copy-capture, with the windows listed through ext-foreign-toplevel-list. Any app connected to rustwm can use these protocols, as on other wlroots-style desktops: it can read window titles, and capture a window's contents even while other windows cover it. Flatpak apps cannot: Flatpak (1.15.6 and later) connects them through a socket of its own (`security-context`), and rustwm hides screen capture, the window lists and window control, the screen lock, monitor power, idle notification, layer-shell, virtual keyboards and pointers, and clipboard access without a window (data control) from every app that comes in that way. They share the screen through the desktop portal, which asks first. A Flatpak app allowed X11 (`--socket=x11`) runs through xwayland-satellite instead, where, as on any X server, it can watch the other X11 apps, though not the Wayland ones.
+
+[grim](https://gitlab.freedesktop.org/emersion/grim) takes screenshots this way, with [slurp](https://github.com/emersion/slurp) to select an area:
 
 ```sh
 grim screen.png               # the whole screen
 grim -g "$(slurp)" area.png   # drag to select an area
 ```
 
-Print saves the whole screen and `Super+Shift+s` a selected area to `~/Pictures/Screenshots`, through the `commands.screenshot` and `commands.screenshot_area` [settings](configuration.md).
+Print on its own saves the whole screen and `Super+Shift+s` a selected area to `~/Pictures/Screenshots` with these tools, through the `commands.screenshot` and `commands.screenshot_area` [settings](configuration.md).
 
 Screen sharing in browsers, Meet, Slack, Zoom and OBS goes through the desktop portal (`xdg-desktop-portal`), which hands the ScreenCast and Screenshot requests to `xdg-desktop-portal-wlr` and streams the screen through PipeWire:
 

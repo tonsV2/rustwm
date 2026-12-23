@@ -57,9 +57,16 @@ fade_ms = 0
 [night_light]
 enabled = false
 TOML
+    printf '\n[screenshot]\ndirectory = "%s"\n' "$tmp/Pictures/Screenshots" >>"$tmp/rustwm/config.toml"
 fi
 
 export XDG_CONFIG_HOME="$tmp"
+# Screenshots go here unless the config sets screenshot.directory, never to the
+# user's own pictures. Fedora's xdg-user-dir ignores XDG_PICTURES_DIR and falls
+# back to HOME, so the scratch config gets a user-dirs.dirs and rustwm reads the
+# variable before asking xdg-user-dir.
+export XDG_PICTURES_DIR="$tmp/Pictures"
+printf 'XDG_PICTURES_DIR="%s"\n' "$XDG_PICTURES_DIR" >"$tmp/user-dirs.dirs"
 export RUSTWM_BACKEND=headless
 
 cd "$root"

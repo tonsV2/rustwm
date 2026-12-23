@@ -21,7 +21,7 @@ use crate::{
     commands,
     end_session::DialogKey,
     focus::WindowId,
-    keyboard::{Action, App, Command, Key, Mods},
+    keyboard::{Action, App, Command, Key, Mods, Shot},
     layout::{Direction, Layout},
     state::State,
     switcher::SCROLL_STEP,
@@ -216,23 +216,27 @@ impl State {
             serial,
             time,
             |state, mods, handle| {
-                let key = match classify_with_shift(&handle) {
-                    // An empty command leaves the key to the client.
-                    Key::Command(command) if state.config.commands.get(command).is_empty() => {
-                        Key::Other
-                    }
-                    key if App::for_key(key, mods.shift)
-                        .is_some_and(|app| state.config.commands.app(app).is_empty()) =>
-                    {
-                        Key::Other
-                    }
-                    key => key,
-                };
                 let mods = Mods {
                     logo: mods.logo,
                     alt: mods.alt,
                     ctrl: mods.ctrl,
                     shift: mods.shift,
+                };
+                let commands = &state.config.commands;
+                let key = match classify_with_shift(&handle) {
+                    // An empty command leaves the key to the client.
+                    key if key
+                        .outside_command(mods)
+                        .is_some_and(|command| commands.get(command).is_empty()) =>
+                    {
+                        Key::Other
+                    }
+                    key if App::for_key(key, mods.shift)
+                        .is_some_and(|app| commands.app(app).is_empty()) =>
+                    {
+                        Key::Other
+                    }
+                    key => key,
                 };
                 state.bindings.switching = state.focus.is_switching();
                 state.bindings.grouped = state
@@ -341,6 +345,12 @@ impl State {
             }
             Action::SwitchVt(vt) => udev::change_vt(self, vt),
             Action::Run(command) => self.run_command(command),
+            Action::Screenshot(Shot::Screen) => self.screenshot_screen(),
+            Action::Screenshot(Shot::Window) => {
+                if let Some(id) = self.shortcut_window() {
+                    self.screenshot_window(id);
+                }
+            }
             Action::Spawn(app) => {
                 // As if the overview had not been open.
                 self.close_overview();
@@ -739,7 +749,8 @@ fn classify(sym: Keysym) -> Key {
         Keysym::XF86_AudioLowerVolume => Key::Command(Command::VolumeDown),
         Keysym::XF86_AudioMute => Key::Command(Command::VolumeMute),
         Keysym::XF86_AudioMicMute => Key::Command(Command::MicMute),
-        Keysym::Print => Key::Command(Command::Screenshot),
+        // The standard keymaps turn Alt+Print into SysRq.
+        Keysym::Print | Keysym::Sys_Req => Key::Command(Command::Screenshot),
         sym if (Keysym::XF86_Switch_VT_1.raw()..=Keysym::XF86_Switch_VT_12.raw())
             .contains(&sym.raw()) =>
         {

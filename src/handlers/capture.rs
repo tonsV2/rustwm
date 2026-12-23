@@ -1,5 +1,5 @@
-//! Draws screen and window captures for grim and xdg-desktop-portal-wlr.
-//! The protocols are in `crate::capture`.
+//! Draws screen and window captures for grim and xdg-desktop-portal-wlr,
+//! whose protocols are in `crate::capture`, and for `crate::screenshot`.
 
 use std::ptr;
 
@@ -16,7 +16,7 @@ use smithay::{
                 surface::WaylandSurfaceRenderElement,
                 utils::{Relocate, RelocateRenderElement},
             },
-            gles::{GlesRenderer, GlesTexture},
+            gles::{GlesMapping, GlesRenderer, GlesTexture},
             sync::SyncPoint,
         },
     },
@@ -37,6 +37,7 @@ use crate::{
         ToplevelPlace, image_copy::ImageCopyState, screencopy::ScreencopyState,
     },
     delegate_image_copy, delegate_screencopy,
+    screenshot::Image,
     state::{Backend, State},
     udev::{self, BACKGROUND, OutputElements},
 };
@@ -81,59 +82,28 @@ impl CaptureHandler for State {
             tracker,
             wait_for_damage,
         } = request;
-        if let Backend::Udev(udev) = &self.backend
-            && !udev.active
-        {
-            // A stream waits for the session to come back; a screenshot
-            // fails.
-            ensure!(wait_for_damage, "another virtual terminal has the screen");
-            return Ok(None);
-        }
-        if self.is_locked() {
-            // Nothing of the session may leave while it is locked: a
-            // stream pauses on its last frame from before the lock, and a
-            // screenshot fails.
-            ensure!(wait_for_damage, "the screen is locked");
+        if let Some(reason) = self.capture_refusal() {
+            // A stream pauses on its last frame until captures are allowed
+            // again; a screenshot fails.
+            ensure!(wait_for_damage, reason);
             return Ok(None);
         }
 
-        // A window is drawn upright, whichever way the monitor is turned.
-        let (output, region, transform, window) = match subject {
-            Subject::Region { output, region } => {
-                (output.clone(), region, output.current_transform(), None)
-            }
-            Subject::Toplevel(toplevel) => {
-                let place = self
-                    .toplevel_place(toplevel)
-                    .context("the window is not shown")?;
-                // Without the window, the whole output would be drawn.
-                let window = self
-                    .window_for_foreign_toplevel(toplevel)
-                    .map(|w| w.window.clone())
-                    .context("the window is not shown")?;
-                (place.output, place.region, Transform::Normal, Some(window))
-            }
+        let transform = match &subject {
+            Subject::Region { output, .. } => output.current_transform(),
+            // A window is drawn upright, whichever way the monitor is turned.
+            Subject::Toplevel(_) => Transform::Normal,
         };
-        let output = &output;
-
-        // Elements are placed relative to the output; the region's corner
-        // becomes the buffer's.
-        let elements: Vec<_> = self
-            .capture_elements(output, cursor, window.as_ref())
-            .into_iter()
-            .map(|element| {
-                RelocateRenderElement::from_element(
-                    element,
-                    region.loc.upscale(-1),
-                    Relocate::Relative,
-                )
-            })
-            .collect();
+        let Scene {
+            output,
+            region,
+            scale,
+            elements,
+        } = self.capture_scene(subject, cursor)?;
 
         let size = transform.invert().transform_size(region.size);
         // The output or window can change size between the request and now.
         ensure!(target.size() == size, "the captured area changed size");
-        let scale = Scale::from(output.current_scale().fractional_scale());
         let mode = (size, scale, transform);
         if tracker.mode().try_into().ok() != Some(mode) {
             // A new tracker reports everything as damaged.
@@ -196,7 +166,93 @@ impl CaptureHandler for State {
 delegate_screencopy!(State);
 delegate_image_copy!(State);
 
+/// What a capture draws.
+struct Scene {
+    output: Output,
+    /// The captured area of `output`, in physical pixels after the output
+    /// transform.
+    region: Rectangle<i32, Physical>,
+    scale: Scale<f64>,
+    /// Front to back, placed relative to the region's corner.
+    elements: Vec<RelocateRenderElement<OutputElements>>,
+}
+
 impl State {
+    /// Why nothing may be captured right now, or `None` when it may.
+    /// Nothing of the session may leave while it is locked.
+    fn capture_refusal(&self) -> Option<&'static str> {
+        if let Backend::Udev(udev) = &self.backend
+            && !udev.active
+        {
+            return Some("another virtual terminal has the screen");
+        }
+        self.is_locked().then_some("the screen is locked")
+    }
+
+    /// Draws `subject` upright, at the output's physical resolution.
+    pub fn capture_image(&mut self, subject: Subject<'_>, cursor: bool) -> anyhow::Result<Image> {
+        if let Some(reason) = self.capture_refusal() {
+            bail!(reason);
+        }
+        let Scene {
+            region,
+            scale,
+            elements,
+            ..
+        } = self.capture_scene(subject, cursor)?;
+        let size = region.size;
+        let mut tracker = OutputDamageTracker::new(size, scale, Transform::Normal);
+        let renderer = self.backend.renderer();
+        // Abgr8888 is red, green, blue, alpha in memory.
+        let mapping = render_and_read(renderer, &mut tracker, &elements, size, Fourcc::Abgr8888)?;
+        let pixels = renderer
+            .map_texture(&mapping)
+            .context("cannot read back the capture")?
+            .to_vec();
+        Ok(Image {
+            width: size.w as u32,
+            height: size.h as u32,
+            pixels,
+        })
+    }
+
+    fn capture_scene(&mut self, subject: Subject<'_>, cursor: bool) -> anyhow::Result<Scene> {
+        let (output, region, window) = match subject {
+            Subject::Region { output, region } => (output.clone(), region, None),
+            Subject::Toplevel(toplevel) => {
+                let place = self
+                    .toplevel_place(toplevel)
+                    .context("the window is not shown")?;
+                // Without the window, the whole output would be drawn.
+                let window = self
+                    .window_for_foreign_toplevel(toplevel)
+                    .map(|w| w.window.clone())
+                    .context("the window is not shown")?;
+                (place.output, place.region, Some(window))
+            }
+        };
+        // Elements are placed relative to the output; the region's corner
+        // becomes the picture's.
+        let elements = self
+            .capture_elements(&output, cursor, window.as_ref())
+            .into_iter()
+            .map(|element| {
+                RelocateRenderElement::from_element(
+                    element,
+                    region.loc.upscale(-1),
+                    Relocate::Relative,
+                )
+            })
+            .collect();
+        let scale = Scale::from(output.current_scale().fractional_scale());
+        Ok(Scene {
+            output,
+            region,
+            scale,
+            elements,
+        })
+    }
+
     /// What the screen shows on `output`, front to back, or only `window`
     /// and the pointer, as if no other window or overlay covered it. The
     /// pointer is only drawn on the DRM backend; nested, the host window
@@ -262,8 +318,29 @@ impl State {
     }
 }
 
-/// Draws into a texture, reads it back and copies the rows into the
-/// client's shared memory buffer.
+/// Draws into a texture and reads it back in `format`.
+fn render_and_read(
+    renderer: &mut GlesRenderer,
+    tracker: &mut OutputDamageTracker,
+    elements: &[impl RenderElement<GlesRenderer>],
+    size: Size<i32, Physical>,
+    format: Fourcc,
+) -> anyhow::Result<GlesMapping> {
+    let buffer_size = size.to_logical(1).to_buffer(1, Transform::Normal);
+    let mut texture: GlesTexture = renderer
+        .create_buffer(format, buffer_size)
+        .context("cannot create texture")?;
+    let mut framebuffer = renderer.bind(&mut texture).context("cannot bind texture")?;
+    tracker
+        .render_output(renderer, &mut framebuffer, 0, elements, BACKGROUND)
+        .map_err(|err| anyhow!("{err:?}"))?;
+    renderer
+        .copy_framebuffer(&framebuffer, Rectangle::from_size(buffer_size), format)
+        .context("cannot read back the capture")
+}
+
+/// Draws the capture and copies its rows into the client's shared memory
+/// buffer.
 fn render_to_shm(
     renderer: &mut GlesRenderer,
     tracker: &mut OutputDamageTracker,
@@ -271,21 +348,7 @@ fn render_to_shm(
     size: Size<i32, Physical>,
     buffer: &WlBuffer,
 ) -> anyhow::Result<()> {
-    let buffer_size = size.to_logical(1).to_buffer(1, Transform::Normal);
-    let mut texture: GlesTexture = renderer
-        .create_buffer(Fourcc::Xrgb8888, buffer_size)
-        .context("cannot create texture")?;
-    let mut framebuffer = renderer.bind(&mut texture).context("cannot bind texture")?;
-    tracker
-        .render_output(renderer, &mut framebuffer, 0, elements, BACKGROUND)
-        .map_err(|err| anyhow!("{err:?}"))?;
-    let mapping = renderer
-        .copy_framebuffer(
-            &framebuffer,
-            Rectangle::from_size(buffer_size),
-            Fourcc::Xrgb8888,
-        )
-        .context("cannot read back the capture")?;
+    let mapping = render_and_read(renderer, tracker, elements, size, Fourcc::Xrgb8888)?;
     let pixels = renderer
         .map_texture(&mapping)
         .context("cannot read back the capture")?;

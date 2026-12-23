@@ -27,6 +27,7 @@ pub struct Config {
     /// Still accepted under its old name, `[shortcuts]`.
     #[serde(alias = "shortcuts")]
     pub commands: CommandsConfig,
+    pub screenshot: ScreenshotConfig,
     pub osd: OsdConfig,
     pub autostart: AutostartConfig,
     pub panel: PanelConfig,
@@ -190,6 +191,15 @@ impl CommandsConfig {
             App::ScreenshotArea => &self.screenshot_area,
         }
     }
+}
+
+/// The screenshots rustwm takes itself.
+#[derive(Debug, Default, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ScreenshotConfig {
+    /// Where they are saved; `~` and `$HOME` at the start are the home
+    /// directory. Unset means Screenshots in the XDG pictures directory.
+    pub directory: Option<String>,
 }
 
 /// The on-screen indicator shown after a brightness or volume key.
@@ -558,6 +568,14 @@ mod tests {
         // The section's old name still works.
         let config = Config::parse("[shortcuts]\nmic_mute = \"\"\n").unwrap();
         assert_eq!(config.commands.get(Command::MicMute), "");
+    }
+
+    #[test]
+    fn screenshot_parses() {
+        assert_eq!(Config::default().screenshot.directory, None);
+        let config = Config::parse("[screenshot]\ndirectory = \"~/shots\"\n").unwrap();
+        assert_eq!(config.screenshot.directory.as_deref(), Some("~/shots"));
+        assert!(Config::parse("[screenshot]\nfolder = \"~/shots\"\n").is_err());
     }
 
     #[test]
