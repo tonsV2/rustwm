@@ -61,7 +61,7 @@ impl State {
                 self.handle_pointer_button(event.button_code(), event.state(), event.time_msec())
             }
             InputEvent::PointerAxis { event } => {
-                self.handle_pointer_axis(AxisInput::from_event::<I>(&event))
+                self.handle_pointer_axis(AxisInput::from_event::<I>(&event), event.time_msec())
             }
             _ => {}
         }
@@ -81,6 +81,18 @@ impl State {
         let time = self.input_time();
         let pos = self.clamp_to_screen(pos);
         self.move_pointer(pos, None, time);
+    }
+
+    /// Moves the pointer by `delta`, as if a mouse had, raw motion included.
+    pub fn inject_relative_motion(&mut self, delta: Point<f64, Logical>) {
+        self.user_activity(Activity::Other);
+        let relative = RelativeMotionEvent {
+            delta,
+            delta_unaccel: delta,
+            utime: self.start_time.elapsed().as_micros() as u64,
+        };
+        let time = self.input_time();
+        self.move_pointer_by(relative, time);
     }
 
     /// `pos` moved onto the screen, as a mouse cannot leave it.
@@ -111,17 +123,27 @@ impl State {
 
     /// Scrolls a mouse wheel by `dy` logical pixels, 15 to a notch.
     pub fn inject_scroll(&mut self, dy: f64) {
-        self.user_activity(Activity::Other);
-        let input = AxisInput {
+        self.inject_axis(AxisInput {
             source: AxisSource::Wheel,
-            time: self.input_time(),
             amount: [None, None],
             v120: [None, Some(dy * 120.0 / 15.0)],
-        };
-        self.handle_pointer_axis(input);
+            stop: [false, false],
+        });
     }
 
-    fn input_time(&self) -> u32 {
+    pub fn inject_axis(&mut self, input: AxisInput) {
+        self.user_activity(Activity::Other);
+        let time = self.input_time();
+        self.handle_pointer_axis(input, time);
+    }
+
+    /// Counts a virtual keyboard's key as user activity and says whether it
+    /// may reach a window. It never reaches the bindings.
+    pub fn virtual_key_activity(&mut self, state: KeyState) -> bool {
+        self.user_activity(Activity::Key(state)) == Delivery::Normal
+    }
+
+    pub fn input_time(&self) -> u32 {
         self.start_time.elapsed().as_millis() as u32
     }
 
@@ -427,19 +449,20 @@ impl State {
 
     /// Relative motion from a real mouse or touchpad (DRM backend).
     fn on_pointer_motion<I: InputBackend>(&mut self, event: I::PointerMotionEvent) {
-        let Some(pointer) = self.seat.get_pointer() else {
-            return;
-        };
-        let mut pos = pointer.current_location() + event.delta();
         let relative = RelativeMotionEvent {
             delta: event.delta(),
             delta_unaccel: event.delta_unaccel(),
             utime: event.time(),
         };
+        self.move_pointer_by(relative, event.time_msec());
+    }
 
-        pos = self.clamp_to_screen(pos);
-
-        self.move_pointer(pos, Some(relative), event.time_msec());
+    fn move_pointer_by(&mut self, relative: RelativeMotionEvent, time: u32) {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        let pos = self.clamp_to_screen(pointer.current_location() + relative.delta);
+        self.move_pointer(pos, Some(relative), time);
     }
 
     fn on_pointer_motion_absolute<I: InputBackend>(
@@ -551,9 +574,9 @@ impl State {
         pointer.frame(self);
     }
 
-    fn handle_pointer_axis(&mut self, input: AxisInput) {
+    fn handle_pointer_axis(&mut self, input: AxisInput, time: u32) {
         let source = input.source;
-        let mut frame = AxisFrame::new(input.time).source(source);
+        let mut frame = AxisFrame::new(time).source(source);
         // How far the switcher scrolls along each axis, down and right
         // being forwards.
         let mut scrolled = [0.0; 2];
@@ -578,7 +601,7 @@ impl State {
                     frame = frame.v120(axis, discrete as i32);
                 }
             }
-            if source == AxisSource::Finger && input.amount[i] == Some(0.0) {
+            if input.stop[i] {
                 frame = frame.stop(axis);
             }
         }
@@ -645,23 +668,28 @@ enum Delivery {
 }
 
 /// One scroll event, horizontal axis first, as plain values.
-struct AxisInput {
-    source: AxisSource,
-    time: u32,
+#[derive(Debug, PartialEq)]
+pub struct AxisInput {
+    pub source: AxisSource,
     /// The distance in logical pixels, when the device reports one.
-    amount: [Option<f64>; 2],
+    pub amount: [Option<f64>; 2],
     /// Wheel notches in 120ths.
-    v120: [Option<f64>; 2],
+    pub v120: [Option<f64>; 2],
+    /// The scrolling ended, as when the fingers leave a touchpad.
+    pub stop: [bool; 2],
 }
 
 impl AxisInput {
     fn from_event<I: InputBackend>(event: &I::PointerAxisEvent) -> Self {
         let axes = [Axis::Horizontal, Axis::Vertical];
+        let source = event.source();
+        let amount = axes.map(|axis| event.amount(axis));
         Self {
-            source: event.source(),
-            time: event.time_msec(),
-            amount: axes.map(|axis| event.amount(axis)),
+            source,
+            amount,
             v120: axes.map(|axis| event.amount_v120(axis)),
+            // libinput ends a touchpad scroll with a distance of zero.
+            stop: amount.map(|amount| source == AxisSource::Finger && amount == Some(0.0)),
         }
     }
 }

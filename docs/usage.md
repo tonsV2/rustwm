@@ -117,9 +117,25 @@ Applications that ring the bell through the system bell protocol (`xdg-system-be
 
 Clipboard managers such as [cliphist](https://github.com/sentriz/cliphist) and clipman, `wl-copy`, `wl-paste --watch` and KDE Connect's clipboard sync read and set the clipboard and the primary selection without a window of their own (`ext-data-control` and `wlr-data-control`). For example, to keep a clipboard history, add `"wl-paste --watch cliphist store"` to the autostart commands in the [configuration](configuration.md). Flatpak apps do not get these protocols (see below): an app with them can read whatever you copy.
 
+## Typing and clicking from scripts
+
+Automation tools can type and move the pointer: [wtype](https://github.com/atx/wtype) through a virtual keyboard (`virtual-keyboard`) and [wlrctl](https://git.sr.ht/~brocellous/wlrctl) through a virtual pointer (`wlr-virtual-pointer`):
+
+```sh
+wtype 'hello'               # types into the focused window
+wlrctl pointer move 50 -20  # right 50, up 20
+wlrctl pointer click left
+```
+
+A virtual keyboard types straight into the focused window, with a keymap of its own. Its keys never reach rustwm's shortcuts, so `wtype` cannot open the overview, switch windows or type in the overview's search; with no window focused they go nowhere. While the screen is locked they are dropped, so no program can type into the lock screen. To script the shortcuts themselves, use `rustwmctl test key` on a [headless rustwm](development.md#testing-headless).
+
+A virtual pointer is a mouse like any other: it moves the one pointer, focuses the window it clicks, works in the overview, the Alt+Tab switcher and the dialogs, and is held by a game that locks the pointer. Both count as you being there, so they keep the screen from locking and turn it back on; keys dropped by the lock do not. Keys and buttons a tool leaves pressed are released when it exits.
+
+Any app connected to rustwm can do this, except Flatpak apps (see below).
+
 ## Screenshots and screen sharing
 
-rustwm lets outside tools read the screen through the wlr-screencopy and ext-image-copy-capture protocols, and a single window through ext-image-copy-capture, with the windows listed through ext-foreign-toplevel-list. It has no capture interface of its own. Any app connected to rustwm can use these protocols, as on other wlroots-style desktops: it can read window titles, and capture a window's contents even while other windows cover it. Flatpak apps cannot: Flatpak (1.15.6 and later) connects them through a socket of its own (`security-context`), and rustwm hides screen capture, the window list, the screen lock, monitor power, idle notification, layer-shell and clipboard access without a window (data control) from every app that comes in that way. They share the screen through the desktop portal, which asks first. A Flatpak app allowed X11 (`--socket=x11`) runs through xwayland-satellite instead, where, as on any X server, it can watch the other X11 apps, though not the Wayland ones.
+rustwm lets outside tools read the screen through the wlr-screencopy and ext-image-copy-capture protocols, and a single window through ext-image-copy-capture, with the windows listed through ext-foreign-toplevel-list. It has no capture interface of its own. Any app connected to rustwm can use these protocols, as on other wlroots-style desktops: it can read window titles, and capture a window's contents even while other windows cover it. Flatpak apps cannot: Flatpak (1.15.6 and later) connects them through a socket of its own (`security-context`), and rustwm hides screen capture, the window list, the screen lock, monitor power, idle notification, layer-shell, virtual keyboards and pointers, and clipboard access without a window (data control) from every app that comes in that way. They share the screen through the desktop portal, which asks first. A Flatpak app allowed X11 (`--socket=x11`) runs through xwayland-satellite instead, where, as on any X server, it can watch the other X11 apps, though not the Wayland ones.
 
 Screenshots use [grim](https://gitlab.freedesktop.org/emersion/grim), and [slurp](https://github.com/emersion/slurp) to select an area:
 
