@@ -37,7 +37,7 @@ pub struct VirtualPointers {
 #[derive(Debug)]
 struct VirtualPointer {
     resource: ZwlrVirtualPointerV1,
-    /// The output absolute positions are on; the primary one if `None`.
+    /// The output absolute positions are on; the first one if `None`.
     output: Option<Output>,
     /// Buttons it holds down.
     held: Vec<u32>,
@@ -111,11 +111,11 @@ impl State {
     }
 
     /// Where absolute positions are: on `output`, the one the virtual pointer
-    /// was made for, or the primary one if it has none or that one went away.
+    /// was made for, or the first one if it has none or that one went away.
     fn virtual_pointer_area(&self, output: Option<&Output>) -> Option<Rectangle<i32, Logical>> {
         output
             .and_then(|output| self.space.output_geometry(output))
-            .or_else(|| self.space.output_geometry(&self.primary_output()?))
+            .or_else(|| self.space.output_geometry(&self.first_output()?))
     }
 }
 

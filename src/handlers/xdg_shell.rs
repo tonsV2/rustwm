@@ -25,7 +25,7 @@ impl XdgShellHandler for State {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
-        let Some(output) = self.primary_output() else {
+        let Some(output) = self.active_output() else {
             warn!("new window but no output; closing it");
             surface.send_close();
             return;
@@ -73,6 +73,9 @@ impl XdgShellHandler for State {
 
     fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {
         self.unconstrain_popup(&surface);
+        if let Some(parent) = surface.get_parent_surface() {
+            self.follow_parent_scale(surface.wl_surface(), &parent);
+        }
         if let Err(err) = self.popups.track_popup(PopupKind::Xdg(surface)) {
             warn!(?err, "failed to track popup");
         }
@@ -224,8 +227,16 @@ impl State {
     /// centred. Everything else starts out filling the output.
     fn send_initial_configure(&mut self, id: WindowId, toplevel: &ToplevelSurface) {
         let is_dialog = toplevel.parent().is_some();
+        let parent_output = self
+            .parent_of(id)
+            .and_then(|parent| self.window(parent))
+            .map(|parent| parent.output.clone());
         if let Some(window) = self.windows.iter_mut().find(|w| w.id == id) {
             window.layout = (!is_dialog).then_some(Layout::Fullscreen);
+            if let Some(output) = parent_output {
+                window.output = output;
+            }
+            window.follow_output_scale();
         }
         if !is_dialog {
             self.apply_layout(id);

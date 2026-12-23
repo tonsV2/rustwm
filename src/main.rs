@@ -25,6 +25,7 @@ mod logind;
 mod minimize;
 mod night_light;
 mod osd;
+mod outputs;
 mod overview;
 mod panel;
 mod reload;
@@ -161,7 +162,7 @@ fn run_compositor() -> anyhow::Result<()> {
                 dmabuf_state,
                 config,
             )?;
-            headless::run(&mut event_loop, &mut state)?;
+            headless::run(&mut state)?;
             state
         }
         BackendKind::Hardware => {
