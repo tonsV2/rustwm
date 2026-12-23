@@ -119,7 +119,8 @@ pub fn run(
     winit_loop: WinitEventLoop,
 ) -> anyhow::Result<()> {
     if let Backend::Winit(winit) = &state.backend {
-        state.space.map_output(&winit.output, (0, 0));
+        let output = winit.output.clone();
+        state.add_output(&output);
     }
 
     event_loop

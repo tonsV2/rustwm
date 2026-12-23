@@ -11,12 +11,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const USAGE: &str = "usage: rustwmctl night-light toggle|status | test key <key> [press|release|tap] | test pointer <x> <y> | test button left|right|middle [press|release|click] | test scroll <dy> | test state";
+pub const USAGE: &str = "usage: rustwmctl night-light toggle|status | test key <key> [press|release|tap] | test pointer <x> <y> | test button left|right|middle [press|release|click] | test scroll <dy> | test output add <width>x<height>[@<scale>] | test output remove <name> | test state";
 /// Replies that start with this are errors.
 pub const ERROR_PREFIX: &str = "error: ";
 
 /// The requests the compositor understands, one per line.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Request {
     /// Turn the night light off or on until morning, as Super+n does.
     NightLightToggle,
@@ -26,7 +26,7 @@ pub enum Request {
     Test(TestRequest),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum TestRequest {
     /// `code` is an evdev key code.
     Key { code: u32, action: Press },
@@ -36,8 +36,20 @@ pub enum TestRequest {
     Button { button: u32, action: Press },
     /// Vertical wheel scroll in logical pixels, 15 to a notch.
     Scroll { dy: f64 },
+    /// Connects a monitor.
+    OutputAdd(OutputSpec),
+    /// Disconnects the monitor with this name.
+    OutputRemove { name: String },
     /// The compositor's state as one line of JSON.
     State,
+}
+
+/// A headless output's size in pixels and its scale.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OutputSpec {
+    pub width: i32,
+    pub height: i32,
+    pub scale: f64,
 }
 
 /// Pressing a key or button, letting go, or both.
@@ -61,6 +73,32 @@ impl Request {
     }
 }
 
+impl OutputSpec {
+    /// Parses `WIDTHxHEIGHT[@SCALE]`.
+    pub fn parse(text: &str) -> Result<OutputSpec, String> {
+        let (size, scale) = text.split_once('@').unwrap_or((text, "1"));
+        let (width, height) = size
+            .split_once('x')
+            .ok_or_else(|| format!("{text:?} is not WIDTHxHEIGHT[@SCALE]"))?;
+        let spec = OutputSpec {
+            width: width
+                .parse()
+                .map_err(|err| format!("bad width in {text:?}: {err}"))?,
+            height: height
+                .parse()
+                .map_err(|err| format!("bad height in {text:?}: {err}"))?,
+            scale: parse_number(scale)?,
+        };
+        if spec.width <= 0 || spec.height <= 0 {
+            return Err(format!("{text:?} has no area"));
+        }
+        if spec.scale <= 0.0 {
+            return Err(format!("scale in {text:?} must be positive"));
+        }
+        Ok(spec)
+    }
+}
+
 fn parse_test(words: &[&str]) -> Result<TestRequest, String> {
     match words {
         ["key", key, action @ ..] => Ok(TestRequest::Key {
@@ -77,6 +115,10 @@ fn parse_test(words: &[&str]) -> Result<TestRequest, String> {
         }),
         ["scroll", dy] => Ok(TestRequest::Scroll {
             dy: parse_number(dy)?,
+        }),
+        ["output", "add", spec] => OutputSpec::parse(spec).map(TestRequest::OutputAdd),
+        ["output", "remove", name] => Ok(TestRequest::OutputRemove {
+            name: name.to_string(),
         }),
         ["state"] => Ok(TestRequest::State),
         _ => Err(format!("unknown test command {:?}", words.join(" "))),
@@ -288,6 +330,20 @@ mod tests {
             }
         );
         assert_eq!(test("test scroll -15"), TestRequest::Scroll { dy: -15.0 });
+        assert_eq!(
+            test("test output add 2560x1440@1.5"),
+            TestRequest::OutputAdd(OutputSpec {
+                width: 2560,
+                height: 1440,
+                scale: 1.5
+            })
+        );
+        assert_eq!(
+            test("test output remove HEADLESS-2"),
+            TestRequest::OutputRemove {
+                name: "HEADLESS-2".into()
+            }
+        );
         assert_eq!(test("test state"), TestRequest::State);
     }
 
@@ -303,6 +359,11 @@ mod tests {
             "test pointer 1",
             "test pointer 1 nan",
             "test scroll",
+            "test output",
+            "test output add",
+            "test output add 1280",
+            "test output add 0x1024",
+            "test output remove",
             "test state now",
         ] {
             assert!(Request::parse(text).is_err(), "{text:?} was accepted");

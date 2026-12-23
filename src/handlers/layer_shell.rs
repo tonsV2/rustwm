@@ -9,14 +9,18 @@ use smithay::{
     reexports::wayland_server::protocol::{wl_output::WlOutput, wl_surface::WlSurface},
     wayland::{
         compositor::with_states,
-        shell::wlr_layer::{
-            Layer, LayerSurface as WlrLayerSurface, LayerSurfaceData, WlrLayerShellHandler,
-            WlrLayerShellState,
+        shell::{
+            wlr_layer::{
+                Layer, LayerSurface as WlrLayerSurface, LayerSurfaceData, WlrLayerShellHandler,
+                WlrLayerShellState,
+            },
+            xdg::PopupSurface,
         },
     },
 };
 use tracing::{info, warn};
 
+use super::set_preferred_scale;
 use crate::state::State;
 
 impl WlrLayerShellHandler for State {
@@ -34,7 +38,7 @@ impl WlrLayerShellHandler for State {
         let Some(output) = wl_output
             .as_ref()
             .and_then(Output::from_resource)
-            .or_else(|| self.primary_output())
+            .or_else(|| self.active_output())
         else {
             warn!(namespace, "layer surface but no output; closing it");
             surface.send_close();
@@ -49,6 +53,8 @@ impl WlrLayerShellHandler for State {
 
         let is_panel = self.is_panel(&namespace);
         let layer = LayerSurface::new(surface, namespace);
+        let scale = output.current_scale().fractional_scale();
+        layer.with_surfaces(|_, states| set_preferred_scale(states, scale));
         if let Err(err) = layer_map_for_output(&output).map_layer(&layer) {
             warn!(?err, "failed to map layer surface");
             return;
@@ -56,6 +62,10 @@ impl WlrLayerShellHandler for State {
         if is_panel {
             self.panel_created(output, layer);
         }
+    }
+
+    fn new_popup(&mut self, parent: WlrLayerSurface, popup: PopupSurface) {
+        self.follow_parent_scale(popup.wl_surface(), parent.wl_surface());
     }
 
     fn layer_destroyed(&mut self, surface: WlrLayerSurface) {

@@ -4,7 +4,8 @@
 
 use std::time::Duration;
 
-use anyhow::{Context, bail};
+use anyhow::Context;
+use rustwm::ipc::OutputSpec;
 use smithay::{
     backend::{
         allocator::Fourcc,
@@ -17,11 +18,8 @@ use smithay::{
     },
     output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
     reexports::{
-        calloop::{
-            EventLoop,
-            timer::{TimeoutAction, Timer},
-        },
-        wayland_server::DisplayHandle,
+        calloop::timer::{TimeoutAction, Timer},
+        wayland_server::{DisplayHandle, backend::GlobalId},
     },
     utils::Transform,
     wayland::dmabuf::DmabufState,
@@ -39,41 +37,25 @@ const DEFAULT_OUTPUTS: &str = "1920x1080@1";
 
 pub struct HeadlessData {
     pub renderer: GlesRenderer,
-    pub outputs: Vec<HeadlessOutput>,
+    outputs: Vec<HeadlessOutput>,
 }
 
 pub struct HeadlessOutput {
-    pub output: Output,
+    output: Output,
+    global: GlobalId,
     buffer: GlesRenderbuffer,
     damage_tracker: OutputDamageTracker,
 }
 
-/// One output from `RUSTWM_HEADLESS_OUTPUTS`: its size in pixels and scale.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct OutputSpec {
-    pub width: i32,
-    pub height: i32,
-    pub scale: f64,
-}
-
-/// Creates the renderer, the outputs and the dmabuf global.
+/// Creates the renderer and the dmabuf global.
 pub fn init_backend(dh: &DisplayHandle) -> anyhow::Result<(HeadlessData, DmabufState)> {
-    let mut renderer = create_renderer()?;
-    let specs =
-        std::env::var("RUSTWM_HEADLESS_OUTPUTS").unwrap_or_else(|_| DEFAULT_OUTPUTS.to_string());
-    let specs = parse_outputs(&specs).context("bad RUSTWM_HEADLESS_OUTPUTS")?;
-    if specs.len() > 1 {
-        info!(
-            ignored = specs.len() - 1,
-            "only the first headless output is used for now"
-        );
-    }
-    let mut outputs = Vec::new();
-    for (index, spec) in specs.iter().take(1).enumerate() {
-        outputs.push(create_output(dh, &mut renderer, index, *spec)?);
-    }
+    let renderer = create_renderer()?;
     let dmabuf_state = create_dmabuf_global(dh, &renderer);
-    Ok((HeadlessData { renderer, outputs }, dmabuf_state))
+    let headless = HeadlessData {
+        renderer,
+        outputs: Vec::new(),
+    };
+    Ok((headless, dmabuf_state))
 }
 
 /// An OpenGL renderer on the first GPU with a render node, through
@@ -91,10 +73,65 @@ fn create_renderer() -> anyhow::Result<GlesRenderer> {
     unsafe { GlesRenderer::new(context) }.context("failed to initialise OpenGL renderer")
 }
 
+/// Adds the outputs in `RUSTWM_HEADLESS_OUTPUTS`.
+pub fn run(state: &mut State) -> anyhow::Result<()> {
+    let specs =
+        std::env::var("RUSTWM_HEADLESS_OUTPUTS").unwrap_or_else(|_| DEFAULT_OUTPUTS.to_string());
+    for spec in parse_outputs(&specs).context("bad RUSTWM_HEADLESS_OUTPUTS")? {
+        add_output(state, spec)?;
+    }
+    Ok(())
+}
+
+/// Adds an output under the first free name and renders it at 60 Hz until it
+/// is removed.
+pub fn add_output(state: &mut State, spec: OutputSpec) -> anyhow::Result<()> {
+    let Backend::Headless(headless) = &mut state.backend else {
+        return Ok(());
+    };
+    let name = (1..)
+        .map(|number| format!("HEADLESS-{number}"))
+        .find(|name| headless.outputs.iter().all(|o| &o.output.name() != name))
+        .context("no free output name")?;
+    let created = create_output(&state.display_handle, &mut headless.renderer, name, spec)?;
+    let output = created.output.clone();
+    headless.outputs.push(created);
+    state.add_output(&output);
+    state
+        .loop_handle
+        .insert_source(Timer::immediate(), move |_, _, state| {
+            if render(state, &output) {
+                TimeoutAction::ToDuration(FRAME_INTERVAL)
+            } else {
+                TimeoutAction::Drop
+            }
+        })
+        .map_err(|err| anyhow::anyhow!("failed to add the headless frame timer: {err}"))?;
+    Ok(())
+}
+
+/// Removes the output called `name`; false if there is none.
+pub fn remove_output(state: &mut State, name: &str) -> bool {
+    let Backend::Headless(headless) = &mut state.backend else {
+        return false;
+    };
+    let Some(index) = headless
+        .outputs
+        .iter()
+        .position(|o| o.output.name() == name)
+    else {
+        return false;
+    };
+    let removed = headless.outputs.remove(index);
+    state.remove_output(&removed.output);
+    state.display_handle.disable_global::<State>(removed.global);
+    true
+}
+
 fn create_output(
     dh: &DisplayHandle,
     renderer: &mut GlesRenderer,
-    index: usize,
+    name: String,
     spec: OutputSpec,
 ) -> anyhow::Result<HeadlessOutput> {
     let mode = Mode {
@@ -102,7 +139,7 @@ fn create_output(
         refresh: REFRESH_MHZ,
     };
     let output = Output::new(
-        format!("HEADLESS-{}", index + 1),
+        name,
         PhysicalProperties {
             size: (0, 0).into(),
             subpixel: Subpixel::Unknown,
@@ -110,7 +147,6 @@ fn create_output(
             model: "headless".into(),
         },
     );
-    output.create_global::<State>(dh);
     let scale = if spec.scale.fract() == 0.0 {
         Scale::Integer(spec.scale as i32)
     } else {
@@ -123,57 +159,38 @@ fn create_output(
         .create_buffer(Fourcc::Abgr8888, (spec.width, spec.height).into())
         .context("failed to create an offscreen buffer")?;
     let damage_tracker = OutputDamageTracker::from_output(&output);
+    let global = output.create_global::<State>(dh);
     Ok(HeadlessOutput {
         output,
+        global,
         buffer,
         damage_tracker,
     })
 }
 
-/// Maps the outputs side by side and renders each at 60 Hz.
-pub fn run(event_loop: &mut EventLoop<'static, State>, state: &mut State) -> anyhow::Result<()> {
+/// Draws a frame on `output`; false once it was removed.
+fn render(state: &mut State, output: &Output) -> bool {
     let Backend::Headless(headless) = &state.backend else {
-        return Ok(());
+        return false;
     };
-    let outputs: Vec<Output> = headless.outputs.iter().map(|o| o.output.clone()).collect();
-    let mut x = 0;
-    for (index, output) in outputs.iter().enumerate() {
-        state.space.map_output(output, (x, 0));
-        x += state
-            .space
-            .output_geometry(output)
-            .map_or(0, |geo| geo.size.w);
-        event_loop
-            .handle()
-            .insert_source(Timer::immediate(), move |_, _, state| {
-                render(state, index);
-                TimeoutAction::ToDuration(FRAME_INTERVAL)
-            })
-            .map_err(|err| anyhow::anyhow!("failed to add the headless frame timer: {err}"))?;
+    if headless.outputs.iter().all(|o| &o.output != output) {
+        return false;
     }
-    Ok(())
-}
-
-fn render(state: &mut State, index: usize) {
-    let Backend::Headless(headless) = &state.backend else {
-        return;
-    };
-    let Some(output) = headless.outputs.get(index).map(|o| o.output.clone()) else {
-        return;
-    };
-    let content = FrameContent::gather(state, &output);
+    let content = FrameContent::gather(state, output);
     let hidden = content.hidden();
     let Backend::Headless(HeadlessData { renderer, outputs }) = &mut state.backend else {
-        return;
+        return false;
     };
-    let target = &mut outputs[index];
+    let Some(target) = outputs.iter_mut().find(|o| &o.output == output) else {
+        return false;
+    };
     let rendered = match renderer.bind(&mut target.buffer) {
         Ok(mut framebuffer) => draw_frame(
             renderer,
             &mut framebuffer,
             &mut target.damage_tracker,
             &state.space,
-            &output,
+            output,
             content,
         ),
         Err(err) => {
@@ -181,49 +198,15 @@ fn render(state: &mut State, index: usize) {
             false
         }
     };
-    finish_frame(state, &output, rendered && hidden);
+    finish_frame(state, output, rendered && hidden);
+    true
 }
 
 /// Parses a comma-separated list of `WIDTHxHEIGHT[@SCALE]`.
-pub fn parse_outputs(text: &str) -> anyhow::Result<Vec<OutputSpec>> {
-    let specs = text
-        .split(',')
-        .map(|spec| parse_output(spec.trim()))
-        .collect::<anyhow::Result<Vec<OutputSpec>>>()?;
-    if specs.is_empty() {
-        bail!("no outputs");
-    }
-    Ok(specs)
-}
-
-fn parse_output(text: &str) -> anyhow::Result<OutputSpec> {
-    let (size, scale) = match text.split_once('@') {
-        Some((size, scale)) => (size, scale),
-        None => (text, "1"),
-    };
-    let (width, height) = size
-        .split_once('x')
-        .with_context(|| format!("{text:?} is not WIDTHxHEIGHT[@SCALE]"))?;
-    let width: i32 = width
-        .parse()
-        .with_context(|| format!("bad width in {text:?}"))?;
-    let height: i32 = height
-        .parse()
-        .with_context(|| format!("bad height in {text:?}"))?;
-    let scale: f64 = scale
-        .parse()
-        .with_context(|| format!("bad scale in {text:?}"))?;
-    if width <= 0 || height <= 0 {
-        bail!("{text:?} has no area");
-    }
-    if !scale.is_finite() || scale <= 0.0 {
-        bail!("scale in {text:?} must be positive");
-    }
-    Ok(OutputSpec {
-        width,
-        height,
-        scale,
-    })
+fn parse_outputs(text: &str) -> anyhow::Result<Vec<OutputSpec>> {
+    text.split(',')
+        .map(|spec| OutputSpec::parse(spec.trim()).map_err(anyhow::Error::msg))
+        .collect()
 }
 
 #[cfg(test)]

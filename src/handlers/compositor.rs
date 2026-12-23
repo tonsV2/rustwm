@@ -32,6 +32,10 @@ impl CompositorHandler for State {
             .compositor_state
     }
 
+    fn new_subsurface(&mut self, surface: &WlSurface, parent: &WlSurface) {
+        self.follow_parent_scale(surface, parent);
+    }
+
     fn commit(&mut self, surface: &WlSurface) {
         // Imports the new buffer so the renderer can draw it.
         on_commit_buffer_handler::<Self>(surface);

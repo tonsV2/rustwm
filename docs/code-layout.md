@@ -9,6 +9,7 @@
 | `src/minimize.rs` | Minimizing windows with their dialogs, and restoring them when they are focused or picked |
 | `src/keyboard.rs` | Keybinding state machine, including the Super tap (no Smithay, unit tested) |
 | `src/keymap.rs` | Picks the keyboard layout: config, `XKB_DEFAULT_*`, then the system keyboard |
+| `src/outputs.rs` | Where the monitors go next to each other, and keeping the pointer on them (no Smithay, unit tested) |
 | `src/state.rs` | Compositor state and focus/layout plumbing |
 | `src/window.rs` | Managed window and its configure logic |
 | `src/input.rs` | Routes input events to bindings and clients |

@@ -48,28 +48,32 @@ pub fn settings(text: &str) -> Result<Settings, String> {
 pub fn settings_text(settings: &Settings) -> Result<String, String> {
     let json = serde_json::to_value(&settings.settings).map_err(|err| err.to_string())?;
     let mut lines = String::new();
-    let Some(sections) = json.as_object() else {
-        return Ok(lines);
-    };
-    for (section, values) in sections {
-        let Some(values) = values.as_object() else {
-            continue;
-        };
-        for (name, value) in values {
-            let key = format!("{section}.{name}");
-            let origin = if settings.in_file.contains(&key) {
-                "set"
-            } else {
-                "default"
-            };
-            if value.is_null() {
-                lines.push_str(&format!("# {key} is not set\n"));
-            } else {
-                lines.push_str(&format!("{key} = {value}  # {origin}\n"));
-            }
+    if let Some(sections) = json.as_object() {
+        for (section, values) in sections {
+            add_lines(section, values, &settings.in_file, &mut lines);
         }
     }
     Ok(lines)
+}
+
+/// Adds the line for `key`, or for each setting under it if it is a table.
+fn add_lines(key: &str, value: &serde_json::Value, in_file: &[String], lines: &mut String) {
+    if let Some(table) = value.as_object() {
+        for (name, value) in table {
+            add_lines(&format!("{key}.{name}"), value, in_file, lines);
+        }
+        return;
+    }
+    let origin = if in_file.iter().any(|set| set == key) {
+        "set"
+    } else {
+        "default"
+    };
+    if value.is_null() {
+        lines.push_str(&format!("# {key} is not set\n"));
+    } else {
+        lines.push_str(&format!("{key} = {value}  # {origin}\n"));
+    }
 }
 
 /// `text` with `key`, a dotted path such as `input.natural_scroll`, set to
@@ -347,6 +351,8 @@ fn collect_keys(table: &dyn TableLike, prefix: &str, keys: &mut Vec<String>) {
 
 /// Sets `path` under `table`, creating the tables on the way. `inline` says
 /// whether `table` is an inline table, whose new children must be inline too.
+/// Setting an existing table to an inline one changes the settings that lists
+/// and keeps the others, so settings only valid together can be set at once.
 fn set_in(
     table: &mut dyn TableLike,
     path: &[String],
@@ -355,6 +361,17 @@ fn set_in(
 ) -> Result<(), String> {
     let (name, rest) = path.split_first().ok_or("empty setting")?;
     if rest.is_empty() {
+        if let Value::InlineTable(values) = &value
+            && let Some(item) = table.get_mut(name)
+        {
+            let child_inline = item.is_inline_table();
+            if let Some(child) = item.as_table_like_mut() {
+                for (name, value) in values {
+                    set_in(child, &[name.to_string()], value.clone(), child_inline)?;
+                }
+                return Ok(());
+            }
+        }
         return set_value(table, name, value, inline);
     }
     if !table.contains_key(name) {
@@ -847,5 +864,50 @@ tap_to_click = true
         assert!(err.contains("read-only"), "{err}");
         assert_eq!(fs::read_to_string(&path).unwrap(), COMMENTED);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn monitor_settings() {
+        let text = set("[output]\nscale = 1\n", "output.monitor.DP-1.scale", "1.5").unwrap();
+        let text = set(&text, "output.monitor.eDP-1", "{ x = 0, y = 1440 }").unwrap();
+        let settings = settings(&text).unwrap();
+        assert_eq!(settings.settings.output.scale_of("DP-1"), Some(1.5));
+        assert_eq!(
+            settings.settings.output.monitor["eDP-1"].position(),
+            Some((0, 1440))
+        );
+        let lines = settings_text(&settings).unwrap();
+        assert!(lines.contains("output.monitor.DP-1.scale = 1.5  # set\n"));
+        assert!(lines.contains("# output.monitor.DP-1.x is not set\n"));
+
+        assert!(set(&text, "output.monitor.DP-1.x", "0").is_err());
+    }
+
+    #[test]
+    fn a_position_added_to_a_monitor_with_a_scale() {
+        let position = "{ x = 0, y = -10 }";
+        for (old, new) in [
+            (
+                "[output.monitor.DP-1]\nscale = 1.5 # big\n",
+                "[output.monitor.DP-1]\nscale = 1.5 # big\nx = 0\ny = -10\n",
+            ),
+            (
+                "[output.monitor.DP-1]\nx = 5\ny = 5\nscale = 1.5\n",
+                "[output.monitor.DP-1]\nx = 0\ny = -10\nscale = 1.5\n",
+            ),
+            (
+                "[output.monitor]\nDP-1 = { scale = 1.5 }\n",
+                "[output.monitor]\nDP-1 = { scale = 1.5, x = 0, y = -10 }\n",
+            ),
+        ] {
+            assert_eq!(set(old, "output.monitor.DP-1", position).unwrap(), new);
+        }
+        let scaled = set("", "output.monitor.DP-1.scale", "1.5").unwrap();
+        let placed = settings(&set(&scaled, "output.monitor.DP-1", position).unwrap()).unwrap();
+        let monitor = &placed.settings.output.monitor["DP-1"];
+        assert_eq!(
+            (monitor.scale, monitor.position()),
+            (Some(1.5), Some((0, -10)))
+        );
     }
 }

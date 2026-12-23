@@ -22,7 +22,8 @@ use crate::{
     end_session::DialogKey,
     focus::WindowId,
     keyboard::{Action, App, Command, Key, Mods, Shot},
-    layout::{Direction, Layout},
+    layout::{Direction, Layout, Rect},
+    outputs,
     state::State,
     switcher::SCROLL_STEP,
     udev,
@@ -95,18 +96,15 @@ impl State {
         self.move_pointer_by(relative, time);
     }
 
-    /// `pos` moved onto the screen, as a mouse cannot leave it.
-    fn clamp_to_screen(&self, mut pos: Point<f64, Logical>) -> Point<f64, Logical> {
-        if let Some(geo) = self
-            .primary_output()
-            .and_then(|o| self.space.output_geometry(&o))
-        {
-            let max_x = (geo.loc.x + geo.size.w - 1) as f64;
-            let max_y = (geo.loc.y + geo.size.h - 1) as f64;
-            pos.x = pos.x.clamp(geo.loc.x as f64, max_x);
-            pos.y = pos.y.clamp(geo.loc.y as f64, max_y);
-        }
-        pos
+    /// `pos` moved onto the nearest output, as a mouse cannot leave them.
+    pub fn clamp_to_screen(&self, pos: Point<f64, Logical>) -> Point<f64, Logical> {
+        let areas: Vec<Rect> = self
+            .space
+            .outputs()
+            .filter_map(|output| self.space.output_geometry(output))
+            .map(|geo| Rect::new(geo.loc.x, geo.loc.y, geo.size.w, geo.size.h))
+            .collect();
+        outputs::clamp(pos.x, pos.y, &areas).into()
     }
 
     pub fn inject_pointer_button(&mut self, button: u32, state: ButtonState) {
@@ -502,7 +500,7 @@ impl State {
         &mut self,
         event: I::PointerMotionAbsoluteEvent,
     ) {
-        let Some(output) = self.primary_output() else {
+        let Some(output) = self.first_output() else {
             return;
         };
         let Some(output_geo) = self.space.output_geometry(&output) else {
