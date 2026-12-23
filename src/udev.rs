@@ -311,7 +311,7 @@ fn insert_sources(
                     state.end_session_interrupted(crate::end_session::Interruption::Paused);
                     state.cancel_screenshot_overlay();
                     // Nothing of the session is on screen any more.
-                    state.lock_frame_shown();
+                    state.confirm_lock();
                 }
                 SessionEvent::ActivateSession => {
                     info!("session resumed");
@@ -561,12 +561,13 @@ fn on_vblank(state: &mut State, crtc: crtc::Handle) {
     if screen.drm_output.crtc() != crtc {
         return;
     }
+    let output = screen.output.clone();
     if let Err(err) = screen.drm_output.frame_submitted() {
         warn!(?err, "frame was not presented");
     }
     udev.render_pending = false;
     if std::mem::take(&mut udev.lock_frame_queued) {
-        state.lock_frame_shown();
+        state.lock_frame_shown(&output);
     }
     render(state);
 }
@@ -712,7 +713,7 @@ pub fn render(state: &mut State) {
     let output = screen.output.clone();
     // Nothing changed since a frame that was already drawn locked.
     if hidden && unchanged {
-        state.lock_frame_shown();
+        state.lock_frame_shown(&output);
     }
     crate::capture::render_queued(state, &output);
     state.send_frame_callbacks(&output);

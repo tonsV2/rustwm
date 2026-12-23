@@ -20,12 +20,12 @@ use crate::{state::State, switcher::SwitcherElement};
 
 impl State {
     /// The popups to draw in front of the overview on `output`, front to
-    /// back. Empty while the overview is closed, when the space already
+    /// back. Empty while no overview covers it, when the space already
     /// shows them. They are cut to the overview's area: beside it, over the
     /// panel, the space's copy shows, and drawing a translucent popup twice
     /// there would make it darker.
     pub fn layer_popup_elements(&mut self, output: &Output) -> Vec<SwitcherElement> {
-        if !self.overview.open {
+        if !self.overview.covers(output) {
             return Vec::new();
         }
         let renderer = self.backend.renderer();

@@ -165,6 +165,7 @@ pub struct Osd {
     shown_seq: u64,
     /// The level on screen; `None` while hidden.
     shown: Option<Level>,
+    output: Option<Output>,
     hide_timer: Option<RegistrationToken>,
     /// The panel last drawn, for this level and scale.
     cache: Option<((Level, u64), MemoryRenderBuffer)>,
@@ -187,6 +188,7 @@ impl Osd {
             next_seq: 0,
             shown_seq: 0,
             shown: None,
+            output: None,
             hide_timer: None,
             cache: None,
             icons: HashMap::new(),
@@ -295,11 +297,17 @@ impl State {
         elements
     }
 
-    /// The indicator for `output`; empty while it is hidden.
+    /// The indicator for `output`; empty while it is hidden or on another.
     fn osd_elements(&mut self, output: &Output) -> Vec<SwitcherElement> {
         let Some(level) = self.osd.shown else {
+            self.osd.output = None;
             return Vec::new();
         };
+        let current = self.osd.output.take();
+        self.osd.output = self.overlay_output(current);
+        if self.osd.output.as_ref() != Some(output) {
+            return Vec::new();
+        }
         let Some(geometry) = self.space.output_geometry(output) else {
             return Vec::new();
         };

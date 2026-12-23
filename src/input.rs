@@ -349,13 +349,7 @@ impl State {
                     self.update_pointer_constraint();
                 }
             }
-            Action::CancelSwitch => {
-                self.focus.cancel_switch();
-                self.switcher.hide();
-                // A dialog that became modal during the switch takes the focus.
-                self.sync_focus();
-                self.update_pointer_constraint();
-            }
+            Action::CancelSwitch => self.cancel_switch(),
             Action::SwitchVt(vt) => udev::change_vt(self, vt),
             Action::Run(command) => self.run_command(command),
             Action::Screenshot(Shot::Screen) => self.screenshot_screen(),
@@ -581,6 +575,10 @@ impl State {
             // was lost, such as when the mouse was unplugged mid-click.
             self.suppressed_buttons.remove(&button);
             self.bindings.pointer_button();
+            if self.is_locked() {
+                // The keyboard goes to the lock surface that was clicked.
+                self.sync_focus();
+            }
             if self.end_session_click(pointer.current_location())
                 || self.screenshot_overlay_click(pointer.current_location(), button)
                 || self.overview_click(pointer.current_location(), button)

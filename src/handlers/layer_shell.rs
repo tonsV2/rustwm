@@ -38,7 +38,13 @@ impl WlrLayerShellHandler for State {
         let Some(output) = wl_output
             .as_ref()
             .and_then(Output::from_resource)
-            .or_else(|| self.active_output())
+            .or_else(|| {
+                if namespace == self.config.panel.namespace {
+                    self.first_output()
+                } else {
+                    self.active_output()
+                }
+            })
         else {
             warn!(namespace, "layer surface but no output; closing it");
             surface.send_close();
@@ -51,7 +57,7 @@ impl WlrLayerShellHandler for State {
             "layer surface created"
         );
 
-        let is_panel = self.is_panel(&namespace);
+        let is_panel = self.is_panel(&namespace, &output);
         let layer = LayerSurface::new(surface, namespace);
         let scale = output.current_scale().fractional_scale();
         layer.with_surfaces(|_, states| set_preferred_scale(states, scale));

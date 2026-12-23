@@ -279,11 +279,10 @@ pub fn draw_frame(
     .is_ok()
 }
 
-/// What follows every frame: a lock shown on a hidden frame is complete,
-/// queued screen captures are drawn, and clients hear the frame is done.
+/// What follows every frame: a lock hears that this output shows it, queued screen captures are drawn, and clients hear the frame is done.
 pub fn finish_frame(state: &mut State, output: &Output, lock_shown: bool) {
     if lock_shown {
-        state.lock_frame_shown();
+        state.lock_frame_shown(output);
     }
     crate::capture::render_queued(state, output);
     state.send_frame_callbacks(output);

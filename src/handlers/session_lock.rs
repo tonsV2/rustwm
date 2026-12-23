@@ -17,7 +17,8 @@ use smithay::{
         },
         wayland_server::{
             Client, DataInit, Dispatch, DisplayHandle, Resource, delegate_dispatch,
-            delegate_global_dispatch, protocol::wl_output::WlOutput,
+            delegate_global_dispatch,
+            protocol::{wl_output::WlOutput, wl_surface::WlSurface},
         },
     },
     wayland::session_lock::{
@@ -27,6 +28,7 @@ use smithay::{
 };
 use tracing::{info, warn};
 
+use super::send_scale;
 use crate::{
     fade::{LOCK_FADE, WAKE_FADE},
     state::State,
@@ -41,8 +43,8 @@ pub enum Lock {
     #[default]
     Unlocked,
     /// A locker asked to lock. Windows are hidden already, but the locker
-    /// is only told the session is locked once a frame without them has
-    /// been shown.
+    /// is only told the session is locked once every output that is on has
+    /// shown a frame without them.
     Locking(SessionLocker),
     /// Locked until the locker unlocks.
     Locked,
@@ -57,6 +59,28 @@ pub struct ScreenLock {
     locker: Option<ExtSessionLockV1>,
     /// The locker's surface for each output.
     surfaces: Vec<(Output, LockSurface)>,
+    locked_frames: LockedFrames,
+}
+
+/// The outputs that have shown a frame without the windows since the lock
+/// was asked for.
+#[derive(Debug, Default)]
+struct LockedFrames(Vec<Output>);
+
+impl LockedFrames {
+    fn shown_on(&mut self, output: &Output) {
+        if !self.0.contains(output) {
+            self.0.push(output.clone());
+        }
+    }
+
+    fn forget(&mut self, output: &Output) {
+        self.0.retain(|o| o != output);
+    }
+
+    fn cover<'a>(&self, mut lit: impl Iterator<Item = &'a Output>) -> bool {
+        lit.all(|output| self.0.contains(output))
+    }
 }
 
 impl State {
@@ -89,22 +113,63 @@ impl State {
             .map(|(_, surface)| surface)
     }
 
-    /// The lock surface that gets keyboard focus while locked.
-    pub fn lock_focus(&self) -> Option<&LockSurface> {
-        let output = self.active_output()?;
-        self.lock_surface(&output)
+    pub fn lock_surface_output(&self, surface: &WlSurface) -> Option<Output> {
+        self.screen_lock
+            .surfaces
+            .iter()
+            .find(|(_, lock)| lock.wl_surface() == surface)
+            .map(|(output, _)| output.clone())
     }
 
-    /// Called by the backend after it presented a frame drawn while locked.
-    /// Only now can the locker be told that the session is locked, since
-    /// nothing from before the lock is on screen any more.
-    pub fn lock_frame_shown(&mut self) {
-        if let Lock::Locking(_) = self.screen_lock.lock
-            && let Lock::Locking(locker) =
-                std::mem::replace(&mut self.screen_lock.lock, Lock::Locked)
-        {
+    /// The lock surface that gets keyboard focus while locked: the active
+    /// output's, or any while the locker has made none for that one.
+    pub fn lock_focus(&self) -> Option<&LockSurface> {
+        self.active_output()
+            .and_then(|output| self.lock_surface(&output))
+            .or_else(|| {
+                let mut surfaces = self.screen_lock.surfaces.iter().map(|(_, s)| s);
+                surfaces.find(|surface| surface.alive())
+            })
+    }
+
+    /// Called by the backend after it presented a frame on `output` that was
+    /// drawn while locked.
+    pub fn lock_frame_shown(&mut self, output: &Output) {
+        // A frame queued during an earlier lock, or drawn black because the
+        // output was off, can come while this lock still fades the windows
+        // out. The next frame would show them again.
+        if self.is_locking() && self.lock_hides_windows() {
+            self.screen_lock.locked_frames.shown_on(output);
+            self.confirm_lock();
+        }
+    }
+
+    /// Tells a waiting locker that the session is locked if nothing from
+    /// before the lock is on any screen any more: every output that is on has
+    /// shown a locked frame, or the backend shows nothing at all.
+    pub fn confirm_lock(&mut self) {
+        if !self.is_locking() {
+            return;
+        }
+        let mut lit = self.space.outputs().filter(|o| !self.is_powered_off(o));
+        if self.is_showing() && !self.screen_lock.locked_frames.cover(&mut lit) {
+            return;
+        }
+        if let Lock::Locking(locker) = std::mem::replace(&mut self.screen_lock.lock, Lock::Locked) {
             info!("session locked");
             locker.lock();
+        }
+    }
+
+    /// Drops what the lock kept for `output`, which went away, and moves the
+    /// keyboard to the lock surface of one that is left.
+    pub fn lock_output_removed(&mut self, output: &Output) {
+        self.screen_lock.surfaces.retain(|(o, _)| o != output);
+        self.screen_lock.locked_frames.forget(output);
+        self.confirm_lock();
+        if self.is_locked() {
+            self.sync_focus();
+            self.refresh_pointer_focus();
         }
     }
 
@@ -156,25 +221,34 @@ impl SessionLockHandler for State {
             warn!("lock requested while another locker holds it; refusing");
             return;
         }
-        let was_locked = self.is_locked();
         self.screen_lock.locker = Some(confirmation.ext_session_lock().clone());
         // Surfaces of a locker that died are replaced by the new one's.
         self.screen_lock.surfaces.clear();
 
-        if was_locked {
-            // The screen shows no windows already; the new locker takes over.
-            info!("new locker took over the locked session");
-            self.screen_lock.lock = Lock::Locked;
-            confirmation.lock();
-            return;
+        match self.screen_lock.lock {
+            Lock::Unlocked => {}
+            Lock::Locked => {
+                // The screen shows no windows already.
+                info!("new locker took over the locked session");
+                confirmation.lock();
+                return;
+            }
+            Lock::Locking(_) => {
+                // The windows may still be fading out, so this one waits for
+                // the same frames as the locker that died.
+                info!("new locker took over while locking");
+                self.screen_lock.lock = Lock::Locking(confirmation);
+                return;
+            }
         }
 
         info!("locking session");
         self.screen_lock.lock = Lock::Locking(confirmation);
+        self.screen_lock.locked_frames = LockedFrames::default();
         self.start_lock();
         if self.is_showing() {
-            // The windows fade to black; the first frame without them
-            // confirms the lock. The screen then stays black until input
+            // The windows fade to black; the first frame without them on
+            // every output confirms the lock. The screen then stays black until input
             // brings the lock screen up.
             self.fade.fade_to(1.0, LOCK_FADE);
         } else {
@@ -182,7 +256,7 @@ impl SessionLockHandler for State {
             // while another VT is active or the monitor is off, so the next
             // frame shown will be locked.
             self.fade.set(1.0);
-            self.lock_frame_shown();
+            self.confirm_lock();
         }
     }
 
@@ -215,6 +289,7 @@ impl SessionLockHandler for State {
             state.size = Some((geo.size.w as u32, geo.size.h as u32).into());
         });
         output.enter(surface.wl_surface());
+        send_scale(surface.wl_surface(), &output);
         info!(output = output.name(), "lock surface created");
 
         self.screen_lock.surfaces.retain(|(o, _)| o != &output);
@@ -256,5 +331,56 @@ impl Dispatch<ExtSessionLockV1, SessionLockState> for State {
         <SessionLockManagerState as Dispatch<ExtSessionLockV1, SessionLockState, Self>>::request(
             state, client, resource, request, data, dh, data_init,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use smithay::output::{PhysicalProperties, Subpixel};
+
+    use super::*;
+
+    fn output(name: &str) -> Output {
+        let properties = PhysicalProperties {
+            size: (0, 0).into(),
+            subpixel: Subpixel::Unknown,
+            make: "test".into(),
+            model: "test".into(),
+        };
+        Output::new(name.to_string(), properties)
+    }
+
+    #[test]
+    fn a_lock_waits_for_a_frame_on_every_lit_output() {
+        let (left, right) = (output("left"), output("right"));
+        let mut frames = LockedFrames::default();
+        assert!(!frames.cover([&left, &right].into_iter()));
+        frames.shown_on(&left);
+        frames.shown_on(&left);
+        assert!(!frames.cover([&left, &right].into_iter()));
+        frames.shown_on(&right);
+        assert!(frames.cover([&left, &right].into_iter()));
+    }
+
+    #[test]
+    fn a_lock_does_not_wait_for_an_output_that_is_off_or_gone() {
+        let (left, right) = (output("left"), output("right"));
+        let mut frames = LockedFrames::default();
+        assert!(frames.cover([].into_iter()));
+        frames.shown_on(&left);
+        assert!(frames.cover([&left].into_iter()));
+
+        // Turned on, or plugged in, before the lock is confirmed.
+        assert!(!frames.cover([&left, &right].into_iter()));
+    }
+
+    #[test]
+    fn an_output_plugged_back_in_has_to_show_a_new_frame() {
+        let old = output("left");
+        let mut frames = LockedFrames::default();
+        frames.shown_on(&old);
+        assert!(!frames.cover([&output("left")].into_iter()));
+        frames.forget(&old);
+        assert!(!frames.cover([&old].into_iter()));
     }
 }
