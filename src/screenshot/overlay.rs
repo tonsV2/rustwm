@@ -1,7 +1,7 @@
 //! The screenshot overlay on screen: Print freezes what every output shows,
-//! and the area to save is selected on the frozen picture. The selecting is
-//! in `machine.rs` and the drawing in `draw.rs`; this file connects them to
-//! the compositor: captures, input and render elements.
+//! and the area, screen or window to save is selected on the frozen picture.
+//! The selecting is in `machine.rs` and the drawing in `draw.rs`; this file
+//! connects them to the compositor: captures, input and render elements.
 
 use anyhow::Context;
 use serde::Serialize;
@@ -28,14 +28,15 @@ use tracing::{info, warn};
 
 use super::{
     Image,
-    draw::{self, Bar},
-    machine::{Machine, Screen, Selection, Step, Target},
+    draw::{self, Bar, Button, Outline, View},
+    machine::{Machine, Mode, Screen, Selection, Step, Target},
 };
 use crate::{
     capture::{self, Subject},
+    focus::WindowId,
     layout::Rect,
     overview::BTN_LEFT,
-    state::State,
+    state::{Backend, State},
     switcher::{SwitcherElement, image_src, load_font},
 };
 
@@ -50,6 +51,12 @@ struct Frame {
     /// The output's place in logical coordinates.
     area: Rect,
     scale: f64,
+    picture: Picture,
+    /// The same with the pointer; `None` where captures never have it.
+    with_pointer: Option<Picture>,
+}
+
+struct Picture {
     image: Image,
     texture: TextureBuffer<GlesTexture>,
 }
@@ -69,8 +76,8 @@ pub struct Overlay {
     /// The output with the bar: the one the pointer was on.
     bar_output: Output,
     bar: Bar,
-    /// The bar last drawn, for whether there is a selection and the scale.
-    bar_image: Option<((bool, u64), MemoryRenderBuffer)>,
+    /// The bar last drawn, for its view and the scale.
+    bar_image: Option<((View, u64), MemoryRenderBuffer)>,
     shape_ids: ShapeIds,
     shape_commit: CommitCounter,
 }
@@ -78,15 +85,24 @@ pub struct Overlay {
 /// The overlay in `rustwmctl test state`.
 #[derive(Serialize)]
 pub struct OverlayState {
-    mode: &'static str,
-    /// x, y, width and height in logical pixels.
+    mode: Mode,
+    /// The area, also kept in the other modes: x, y, width and height in
+    /// logical pixels.
     selection: Option<[i32; 4]>,
     pointer: bool,
 }
 
 impl Frame {
     fn size(&self) -> (i32, i32) {
-        (self.image.width as i32, self.image.height as i32)
+        let image = &self.picture.image;
+        (image.width as i32, image.height as i32)
+    }
+
+    fn picture(&self, with_pointer: bool) -> &Picture {
+        self.with_pointer
+            .as_ref()
+            .filter(|_| with_pointer)
+            .unwrap_or(&self.picture)
     }
 
     fn to_physical(&self, rect: Rect) -> Rect {
@@ -97,10 +113,10 @@ impl Frame {
     /// pixels, which are not always whole physical ones at a fractional scale,
     /// so the picture is given its size in physical pixels as if they were
     /// logical, and scaled back down.
-    fn element(&self) -> SwitcherElement {
+    fn element(&self, with_pointer: bool) -> SwitcherElement {
         let picture = TextureRenderElement::from_texture_buffer(
             Point::<f64, Physical>::default(),
-            &self.texture,
+            &self.picture(with_pointer).texture,
             None,
             None,
             None,
@@ -117,12 +133,12 @@ impl Frame {
 impl Overlay {
     fn state(&self) -> OverlayState {
         OverlayState {
-            mode: "area",
+            mode: self.machine.mode(),
             selection: self
                 .machine
                 .selection()
                 .map(|Selection { rect, .. }| [rect.x, rect.y, rect.width, rect.height]),
-            pointer: false,
+            pointer: self.machine.with_pointer(),
         }
     }
 
@@ -130,12 +146,17 @@ impl Overlay {
     /// front to back.
     fn shape_elements(&self, index: usize) -> Vec<SwitcherElement> {
         let frame = &self.frames[index];
-        let selection = self
+        let highlight = self
             .machine
-            .selection()
-            .filter(|selection| selection.screen == index)
-            .map(|selection| frame.to_physical(selection.rect));
-        let shapes = draw::shapes(frame.size(), selection, frame.scale);
+            .highlight()
+            .and_then(|rect| draw::intersection(rect, frame.area))
+            .map(|rect| frame.to_physical(rect));
+        let outline = match self.machine.mode() {
+            Mode::Area => Outline::Area,
+            Mode::Screen => Outline::None,
+            Mode::Window => Outline::Window,
+        };
+        let shapes = draw::shapes(frame.size(), highlight, outline, frame.scale);
         let ids = &self.shape_ids;
         let handles = shapes.handles.iter().zip(&ids.handles);
         let border = shapes.border.iter().zip(&ids.border);
@@ -167,9 +188,10 @@ impl State {
         self.screenshots.overlay.as_ref().map(Overlay::state)
     }
 
-    /// Freezes the screen and shows the overlay over it. An open menu is left
-    /// open, so it can be in the picture.
-    pub fn open_screenshot_overlay(&mut self) {
+    /// Freezes the screen and shows the overlay over it, to select an area or
+    /// else in the mode it was last in. An open menu is left open, so it can
+    /// be in the picture.
+    pub fn open_screenshot_overlay(&mut self, area: bool) {
         if self.end_session.is_modal() || self.screenshot_overlay_open() {
             return;
         }
@@ -201,7 +223,15 @@ impl State {
                 area: frame.area,
             })
             .collect();
-        let machine = Machine::new(screens, self.screenshots.remembered.as_ref());
+        let mut machine = Machine::new(
+            screens,
+            self.windows_on_screen(),
+            &self.screenshots.remembered,
+            (pointer.x, pointer.y),
+        );
+        if area {
+            machine.select_mode(Mode::Area);
+        }
         self.screenshots.overlay = Some(Overlay {
             frames,
             machine,
@@ -221,9 +251,26 @@ impl State {
         self.refresh_pointer_focus();
     }
 
+    /// The windows that can be picked and where they are, topmost first.
+    fn windows_on_screen(&self) -> Vec<(WindowId, Rect)> {
+        self.space
+            .elements()
+            .rev()
+            .filter_map(|element| {
+                let window = self.windows.iter().find(|w| &w.window == element)?;
+                let geometry = self.space.element_geometry(element)?;
+                let (loc, size) = (geometry.loc, geometry.size);
+                window
+                    .on_screen()
+                    .then(|| (window.id, Rect::new(loc.x, loc.y, size.w, size.h)))
+            })
+            .collect()
+    }
+
     fn freeze_outputs(&mut self) -> anyhow::Result<Vec<Frame>> {
         let outputs: Vec<Output> = self.space.outputs().cloned().collect();
         let mut frames = Vec::new();
+        let draws_pointer = matches!(self.backend, Backend::Udev(_));
         for output in outputs {
             let (Some(geometry), Some(region)) = (
                 self.space.output_geometry(&output),
@@ -231,25 +278,10 @@ impl State {
             ) else {
                 continue;
             };
-            let subject = Subject::Region {
-                output: &output,
-                region,
-            };
-            let mut image = self.capture_image(subject, false)?;
-            image.make_opaque();
-            let size = region.size.to_logical(1).to_buffer(1, Transform::Normal);
-            let texture = TextureBuffer::from_memory(
-                self.backend.renderer(),
-                &image.pixels,
-                // Red, green, blue, alpha in memory.
-                Fourcc::Abgr8888,
-                size,
-                false,
-                1,
-                Transform::Normal,
-                Some(vec![Rectangle::from_size(size)]),
-            )
-            .context("cannot keep the frozen screen")?;
+            let picture = self.freeze(&output, region, false)?;
+            let with_pointer = draws_pointer
+                .then(|| self.freeze(&output, region, true))
+                .transpose()?;
             frames.push(Frame {
                 area: Rect::new(
                     geometry.loc.x,
@@ -259,11 +291,35 @@ impl State {
                 ),
                 scale: output.current_scale().fractional_scale(),
                 output,
-                image,
-                texture,
+                picture,
+                with_pointer,
             });
         }
         Ok(frames)
+    }
+
+    fn freeze(
+        &mut self,
+        output: &Output,
+        region: Rectangle<i32, Physical>,
+        with_pointer: bool,
+    ) -> anyhow::Result<Picture> {
+        let mut image = self.capture_image(Subject::Region { output, region }, with_pointer)?;
+        image.make_opaque();
+        let size = region.size.to_logical(1).to_buffer(1, Transform::Normal);
+        let texture = TextureBuffer::from_memory(
+            self.backend.renderer(),
+            &image.pixels,
+            // Red, green, blue, alpha in memory.
+            Fourcc::Abgr8888,
+            size,
+            false,
+            1,
+            Transform::Normal,
+            Some(vec![Rectangle::from_size(size)]),
+        )
+        .context("cannot keep the frozen screen")?;
+        Ok(Picture { image, texture })
     }
 
     /// Closes the overlay without a picture: the user cancelled it, or the
@@ -300,10 +356,22 @@ impl State {
             return false;
         };
         let pos = (pos.x, pos.y);
-        match button {
-            BTN_RIGHT => self.screenshot_overlay_cancel(),
-            BTN_LEFT if overlay.bar.is_on_button(pos) => self.screenshot_overlay_confirm(),
-            BTN_LEFT => self.screenshot_overlay_input(|machine| machine.press(pos)),
+        let on_button = overlay.bar.button_at(pos);
+        // A selection can start under the rest of the bar, but a click there
+        // that just missed a button must not take a picture.
+        let missed = overlay.bar.panel.contains(pos) && overlay.machine.mode() != Mode::Area;
+        match (button, on_button) {
+            (BTN_RIGHT, _) => self.screenshot_overlay_cancel(),
+            (BTN_LEFT, Some(Button::Mode(mode))) => {
+                self.screenshot_overlay_input(|machine| machine.select_mode(mode));
+            }
+            (BTN_LEFT, Some(Button::Pointer)) => {
+                self.screenshot_overlay_input(|machine| machine.toggle_pointer());
+            }
+            (BTN_LEFT, Some(Button::Capture)) => self.screenshot_overlay_confirm(),
+            (BTN_LEFT, None) if !missed => {
+                self.screenshot_overlay_input(|machine| machine.press(pos));
+            }
             _ => {}
         }
         true
@@ -324,16 +392,29 @@ impl State {
             Step::Nothing => {}
             Step::Redraw => overlay.shape_commit.increment(),
             Step::Cancel => self.cancel_screenshot_overlay(),
-            Step::Capture(Target::Area(Selection { screen, rect })) => {
+            Step::Capture(target) => {
                 if let Some(overlay) = self.close_screenshot_overlay() {
-                    let frame = &overlay.frames[screen];
-                    self.save_screenshot(frame.image.crop(frame.to_physical(rect)));
+                    self.capture_target(&overlay, target);
                 }
             }
         }
     }
 
-    /// The overlay on `output`, front to back: the bar, the selection's
+    /// Areas and screens are cut from the frozen picture. A window is drawn as
+    /// it is now, since freezing every window when the overlay opens would
+    /// take a picture of each.
+    fn capture_target(&mut self, overlay: &Overlay, target: Target) {
+        let with_pointer = overlay.machine.with_pointer();
+        let (frame, rect) = match target {
+            Target::Area(Selection { screen, rect }) => (&overlay.frames[screen], rect),
+            Target::Screen(screen) => (&overlay.frames[screen], overlay.frames[screen].area),
+            Target::Window(id) => return self.screenshot_window(id, with_pointer),
+        };
+        let image = &frame.picture(with_pointer).image;
+        self.save_screenshot(image.crop(frame.to_physical(rect)));
+    }
+
+    /// The overlay on `output`, front to back: the bar, the highlight's
     /// handles and border, the dimming and the frozen screen.
     pub fn screenshot_elements(&mut self, output: &Output) -> Vec<SwitcherElement> {
         let mut elements = Vec::new();
@@ -345,7 +426,7 @@ impl State {
             return elements;
         };
         elements.extend(overlay.shape_elements(index));
-        elements.push(overlay.frames[index].element());
+        elements.push(overlay.frames[index].element(overlay.machine.with_pointer()));
         elements
     }
 
@@ -356,15 +437,19 @@ impl State {
         }
         let geometry = self.space.output_geometry(output)?;
         let scale = output.current_scale().fractional_scale();
-        let ready = overlay.machine.selection().is_some();
-        let key = (ready, scale.to_bits());
+        let view = View {
+            mode: overlay.machine.mode(),
+            with_pointer: overlay.machine.with_pointer(),
+            ready: overlay.machine.target().is_some(),
+        };
+        let key = (view, scale.to_bits());
         if overlay
             .bar_image
             .as_ref()
             .is_none_or(|(drawn, _)| *drawn != key)
         {
             let font = self.screenshots.font.get_or_insert_with(load_font).as_ref();
-            let image = overlay.bar.draw(font, ready, scale);
+            let image = overlay.bar.draw(font, view, scale);
             let buffer = MemoryRenderBuffer::from_slice(
                 &image.pixels,
                 Fourcc::Argb8888,

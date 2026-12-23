@@ -148,8 +148,11 @@ pub enum Action {
     Run(Command),
     /// Save a screenshot at once.
     Screenshot(Shot),
-    /// Freeze the screen to select an area on it (Print, Super+Shift+s).
-    ScreenshotOverlay,
+    /// Freeze the screen to select what to save on it: an area
+    /// (Super+Shift+s), or as the last time (Print).
+    ScreenshotOverlay {
+        area: bool,
+    },
     /// Save what the screenshot overlay has selected (Return, Space).
     ScreenshotConfirm,
     /// Close the screenshot overlay without a picture (Escape).
@@ -423,7 +426,7 @@ impl Bindings {
             }
             Key::Char('g') if mods.shift => Some(Action::Ungroup),
             Key::Digit(n) if mods.shift => Desktop::from_number(n).map(Action::MoveToDesktop),
-            Key::Char('s') if mods.shift => Some(Action::ScreenshotOverlay),
+            Key::Char('s') if mods.shift => Some(Action::ScreenshotOverlay { area: true }),
             _ if mods.shift => None,
             key => super_action(key),
         }
@@ -473,7 +476,7 @@ fn print_action(mods: Mods) -> Option<Action> {
     } = mods;
     match (shift, alt) {
         _ if logo || ctrl => None,
-        (false, false) => Some(Action::ScreenshotOverlay),
+        (false, false) => Some(Action::ScreenshotOverlay { area: false }),
         (true, false) => Some(Action::Screenshot(Shot::Screen)),
         (false, true) => Some(Action::Screenshot(Shot::Window)),
         (true, true) => None,
@@ -1631,7 +1634,7 @@ mod tests {
     #[test]
     fn print_opens_the_overlay_or_takes_a_screenshot() {
         let cases = [
-            (none(), Some(Action::ScreenshotOverlay)),
+            (none(), Some(Action::ScreenshotOverlay { area: false })),
             (shift(), Some(Action::Screenshot(Shot::Screen))),
             (alt(), Some(Action::Screenshot(Shot::Window))),
             (ctrl_alt(), None),
@@ -1662,7 +1665,7 @@ mod tests {
         // With other modifiers it is the window's.
         assert!(desktop().key(PRINT, Key::Print, true, logo()).forward);
         assert!(!Action::Screenshot(Shot::Screen).repeats());
-        assert!(!Action::ScreenshotOverlay.repeats());
+        assert!(!Action::ScreenshotOverlay { area: false }.repeats());
     }
 
     #[test]
@@ -1678,7 +1681,7 @@ mod tests {
             };
             assert_eq!(
                 b.key(S, Key::Char('s'), true, super_shift),
-                Outcome::intercept(Some(Action::ScreenshotOverlay))
+                Outcome::intercept(Some(Action::ScreenshotOverlay { area: true }))
             );
             b.key(S, Key::Char('s'), false, super_shift);
             assert_eq!(b.key(S, Key::Char('s'), true, logo()).action, None);

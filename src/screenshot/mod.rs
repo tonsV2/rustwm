@@ -1,7 +1,7 @@
-//! Screenshots rustwm takes itself: Print opens an overlay to select an area
-//! in (`overlay.rs`), Shift+Print saves the output under the pointer and
-//! Alt+Print the focused window. Each is saved as a PNG file, copied to the
-//! clipboard and announced with a notification.
+//! Screenshots rustwm takes itself: Print opens an overlay to select an area,
+//! a screen or a window in (`overlay.rs`), Shift+Print saves the output under
+//! the pointer and Alt+Print the focused window. Each is saved as a PNG file,
+//! copied to the clipboard and announced with a notification.
 //!
 //! The picture is drawn on the event loop (`crate::handlers::capture`).
 //! Encoding and writing it take long enough to drop frames, so a thread of
@@ -118,7 +118,7 @@ pub struct Screenshots {
     jobs: mpsc::Sender<Job>,
     notifications: Helpers,
     overlay: Option<Overlay>,
-    remembered: Option<Remembered>,
+    remembered: Remembered,
     /// The overlay's, loaded on first use; the inner `None` means no font was
     /// found.
     font: Option<Option<Font>>,
@@ -151,7 +151,7 @@ impl Screenshots {
             jobs,
             notifications: Helpers::default(),
             overlay: None,
-            remembered: None,
+            remembered: Remembered::default(),
             font: None,
         })
     }
@@ -186,15 +186,17 @@ impl State {
         let Some(region) = capture::output_rect(&output) else {
             return;
         };
-        self.screenshot(Subject::Region {
+        let subject = Subject::Region {
             output: &output,
             region,
-        });
+        };
+        self.screenshot(subject, false);
     }
 
     /// Saves window `id` at its own size, as if nothing covered it.
-    pub fn screenshot_window(&mut self, id: WindowId) {
+    pub fn screenshot_window(&mut self, id: WindowId, cursor: bool) {
         let Some(window) = self.window(id) else {
+            self.screenshot_not_taken("the window is gone");
             return;
         };
         if window.minimized {
@@ -204,11 +206,11 @@ impl State {
         let Some(toplevel) = window.foreign_toplevel.clone() else {
             return;
         };
-        self.screenshot(Subject::Toplevel(&toplevel));
+        self.screenshot(Subject::Toplevel(&toplevel), cursor);
     }
 
-    fn screenshot(&mut self, subject: Subject<'_>) {
-        match self.capture_image(subject, false) {
+    fn screenshot(&mut self, subject: Subject<'_>, cursor: bool) {
+        match self.capture_image(subject, cursor) {
             Ok(image) => self.save_screenshot(image),
             Err(err) => self.screenshot_failed(&err),
         }

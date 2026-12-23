@@ -2,7 +2,9 @@
 //! Pure logic with no Smithay types, so it can be unit tested in isolation.
 //! Coordinates are logical and global.
 
-use crate::layout::Rect;
+use serde::Serialize;
+
+use crate::{focus::WindowId, layout::Rect};
 
 /// How far from a handle's middle a press still takes it.
 const HANDLE_REACH: f64 = 12.0;
@@ -22,9 +24,28 @@ pub struct Selection {
     pub rect: Rect,
 }
 
-/// The last selected area, for the next time the overlay opens.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What the overlay captures.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    #[default]
+    Area,
+    /// The output under the pointer.
+    Screen,
+    /// The window under the pointer.
+    Window,
+}
+
+/// What the overlay was last set to, for the next time it opens.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Remembered {
+    mode: Mode,
+    with_pointer: bool,
+    area: Option<RememberedArea>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RememberedArea {
     output: String,
     /// Relative to the output.
     rect: Rect,
@@ -33,6 +54,9 @@ pub struct Remembered {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
     Area(Selection),
+    /// The index of the screen in the list the machine was made with.
+    Screen(usize),
+    Window(WindowId),
 }
 
 /// What the caller has to do after an input.
@@ -78,18 +102,43 @@ struct Drag {
 #[derive(Debug)]
 pub struct Machine {
     screens: Vec<Screen>,
+    /// Topmost first.
+    windows: Vec<(WindowId, Rect)>,
+    mode: Mode,
+    /// Whether the picture includes the pointer.
+    with_pointer: bool,
+    pointer: (f64, f64),
     selection: Option<Selection>,
     drag: Option<Drag>,
 }
 
 impl Machine {
-    pub fn new(screens: Vec<Screen>, remembered: Option<&Remembered>) -> Self {
-        let selection = remembered.and_then(|remembered| restore(&screens, remembered));
+    /// `windows` are those on the screen, topmost first.
+    pub fn new(
+        screens: Vec<Screen>,
+        windows: Vec<(WindowId, Rect)>,
+        remembered: &Remembered,
+        pointer: (f64, f64),
+    ) -> Self {
+        let area = remembered.area.as_ref();
+        let selection = area.and_then(|area| restore(&screens, area));
         Self {
             screens,
+            windows,
+            mode: remembered.mode,
+            with_pointer: remembered.with_pointer,
+            pointer,
             selection,
             drag: None,
         }
+    }
+
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    pub fn with_pointer(&self) -> bool {
+        self.with_pointer
     }
 
     /// The selected area; `None` also while a drag has not covered any yet.
@@ -98,19 +147,78 @@ impl Machine {
             .filter(|s| s.rect.width > 0 && s.rect.height > 0)
     }
 
-    pub fn remembered(&self) -> Option<Remembered> {
-        let Selection { screen, rect } = self.selection()?;
-        let Screen { name, area } = &self.screens[screen];
-        Some(Remembered {
-            output: name.clone(),
-            rect: Rect::new(rect.x - area.x, rect.y - area.y, rect.width, rect.height),
-        })
+    pub fn remembered(&self) -> Remembered {
+        let area = self.selection().map(|Selection { screen, rect }| {
+            let Screen { name, area } = &self.screens[screen];
+            RememberedArea {
+                output: name.clone(),
+                rect: Rect::new(rect.x - area.x, rect.y - area.y, rect.width, rect.height),
+            }
+        });
+        Remembered {
+            mode: self.mode,
+            with_pointer: self.with_pointer,
+            area,
+        }
+    }
+
+    /// What confirming captures.
+    pub fn target(&self) -> Option<Target> {
+        match self.mode {
+            Mode::Area => self.selection().map(Target::Area),
+            Mode::Screen => self.screen_at(self.pointer).map(Target::Screen),
+            Mode::Window => self
+                .windows
+                .iter()
+                .find(|(_, rect)| rect.contains(self.pointer))
+                .map(|&(id, _)| Target::Window(id)),
+        }
+    }
+
+    /// The part of the screen not dimmed: the target's.
+    pub fn highlight(&self) -> Option<Rect> {
+        match self.target()? {
+            Target::Area(selection) => Some(selection.rect),
+            Target::Screen(screen) => Some(self.screens[screen].area),
+            Target::Window(target) => self
+                .windows
+                .iter()
+                .find(|(id, _)| *id == target)
+                .map(|&(_, rect)| rect),
+        }
+    }
+
+    fn screen_at(&self, pos: (f64, f64)) -> Option<usize> {
+        self.screens.iter().position(|s| s.area.contains(pos))
+    }
+
+    pub fn select_mode(&mut self, mode: Mode) -> Step {
+        if mode == self.mode {
+            return Step::Nothing;
+        }
+        self.drag = None;
+        self.mode = mode;
+        Step::Redraw
+    }
+
+    pub fn toggle_pointer(&mut self) -> Step {
+        self.with_pointer = !self.with_pointer;
+        Step::Redraw
+    }
+
+    /// A press on a screen or window captures it in those modes.
+    pub fn press(&mut self, pos: (f64, f64)) -> Step {
+        self.pointer = pos;
+        match self.mode {
+            Mode::Area => self.start_drag(pos),
+            Mode::Screen | Mode::Window => self.confirm(),
+        }
     }
 
     /// A press on a handle resizes the selection, one inside it moves it, and
     /// one anywhere else starts a new one.
-    pub fn press(&mut self, pos: (f64, f64)) -> Step {
-        let Some(screen) = self.screens.iter().position(|s| s.area.contains(pos)) else {
+    fn start_drag(&mut self, pos: (f64, f64)) -> Step {
+        let Some(screen) = self.screen_at(pos) else {
             return Step::Nothing;
         };
         let press = rounded(pos);
@@ -142,6 +250,16 @@ impl Machine {
     }
 
     pub fn motion(&mut self, pos: (f64, f64)) -> Step {
+        let before = self.target();
+        self.pointer = pos;
+        match self.mode {
+            Mode::Area => self.drag_to(pos),
+            Mode::Screen | Mode::Window if self.target() != before => Step::Redraw,
+            Mode::Screen | Mode::Window => Step::Nothing,
+        }
+    }
+
+    fn drag_to(&mut self, pos: (f64, f64)) -> Step {
         let Some(drag) = self.drag else {
             return Step::Nothing;
         };
@@ -176,10 +294,7 @@ impl Machine {
     }
 
     pub fn confirm(&self) -> Step {
-        match self.selection() {
-            Some(selection) => Step::Capture(Target::Area(selection)),
-            None => Step::Nothing,
-        }
+        self.target().map_or(Step::Nothing, Step::Capture)
     }
 
     pub fn cancel(&self) -> Step {
@@ -188,7 +303,7 @@ impl Machine {
 }
 
 /// The remembered area where its output is now, cut to it.
-fn restore(screens: &[Screen], remembered: &Remembered) -> Option<Selection> {
+fn restore(screens: &[Screen], remembered: &RememberedArea) -> Option<Selection> {
     let screen = screens.iter().position(|s| s.name == remembered.output)?;
     let area = screens[screen].area;
     let rect = remembered.rect;
@@ -299,6 +414,20 @@ mod tests {
         ]
     }
 
+    fn machine() -> Machine {
+        opened(&Remembered::default())
+    }
+
+    /// With window 1 partly covering window 2, which reaches onto the second
+    /// screen.
+    fn opened(remembered: &Remembered) -> Machine {
+        let windows = vec![
+            (WindowId(1), Rect::new(0, 0, 500, 800)),
+            (WindowId(2), Rect::new(400, 100, 700, 200)),
+        ];
+        Machine::new(screens(), windows, remembered, (450.0, 150.0))
+    }
+
     fn drag(machine: &mut Machine, from: (f64, f64), to: (f64, f64)) {
         machine.press(from);
         machine.motion(to);
@@ -306,7 +435,7 @@ mod tests {
     }
 
     fn selected(from: (f64, f64), to: (f64, f64)) -> Machine {
-        let mut machine = Machine::new(screens(), None);
+        let mut machine = machine();
         drag(&mut machine, from, to);
         machine
     }
@@ -322,7 +451,7 @@ mod tests {
 
     #[test]
     fn a_drag_selects_an_area() {
-        let mut machine = Machine::new(screens(), None);
+        let mut machine = machine();
         assert_eq!(machine.press((200.0, 200.0)), Step::Nothing);
         assert_eq!(machine.motion((600.0, 500.0)), Step::Redraw);
         assert_eq!(machine.motion((600.0, 500.0)), Step::Nothing);
@@ -435,7 +564,7 @@ mod tests {
 
     #[test]
     fn confirm_captures_the_selection_if_there_is_one() {
-        assert_eq!(Machine::new(screens(), None).confirm(), Step::Nothing);
+        assert_eq!(machine().confirm(), Step::Nothing);
         let machine = square();
         assert_eq!(
             machine.confirm(),
@@ -450,7 +579,8 @@ mod tests {
     #[test]
     fn the_area_is_remembered_with_its_output() {
         let remembered = selected((1100.0, 100.0), (1400.0, 300.0)).remembered();
-        let restored = |screens| Machine::new(screens, remembered.as_ref()).selection();
+        let restored =
+            |screens| Machine::new(screens, Vec::new(), &remembered, (0.0, 0.0)).selection();
         assert_eq!(
             restored(screens()),
             Some(Selection {
@@ -473,6 +603,73 @@ mod tests {
         );
         assert_eq!(restored(two(0, 100, 400)), None);
         assert_eq!(restored(screens()[..1].to_vec()), None);
-        assert_eq!(Machine::new(screens(), None).remembered(), None);
+        assert_eq!(machine().remembered(), Remembered::default());
+    }
+
+    #[test]
+    fn screen_mode_captures_the_screen_under_the_pointer() {
+        let mut machine = machine();
+        assert_eq!(machine.select_mode(Mode::Screen), Step::Redraw);
+        assert_eq!(machine.select_mode(Mode::Screen), Step::Nothing);
+        assert_eq!(machine.highlight(), Some(Rect::new(0, 0, 1000, 800)));
+        assert_eq!(machine.confirm(), Step::Capture(Target::Screen(0)));
+        assert_eq!(machine.motion((999.0, 300.0)), Step::Nothing);
+        assert_eq!(machine.motion((1000.0, 300.0)), Step::Redraw);
+        assert_eq!(machine.highlight(), Some(Rect::new(1000, 0, 500, 400)));
+        assert_eq!(
+            machine.press((1200.0, 300.0)),
+            Step::Capture(Target::Screen(1))
+        );
+    }
+
+    #[test]
+    fn window_mode_captures_the_topmost_window_under_the_pointer() {
+        let mut machine = machine();
+        machine.select_mode(Mode::Window);
+        assert_eq!(
+            machine.confirm(),
+            Step::Capture(Target::Window(WindowId(1)))
+        );
+        assert_eq!(machine.motion((499.0, 150.0)), Step::Nothing);
+        assert_eq!(machine.motion((500.0, 150.0)), Step::Redraw);
+        assert_eq!(machine.highlight(), Some(Rect::new(400, 100, 700, 200)));
+        assert_eq!(
+            machine.press((1050.0, 150.0)),
+            Step::Capture(Target::Window(WindowId(2)))
+        );
+        assert_eq!(machine.motion((1050.0, 350.0)), Step::Redraw);
+        assert_eq!(machine.highlight(), None);
+        assert_eq!(machine.press((1050.0, 350.0)), Step::Nothing);
+        assert_eq!(machine.confirm(), Step::Nothing);
+    }
+
+    #[test]
+    fn changing_the_mode_keeps_the_area() {
+        let mut machine = square();
+        machine.select_mode(Mode::Window);
+        drag(&mut machine, (900.0, 700.0), (950.0, 750.0));
+        assert_eq!(machine.highlight(), None);
+        machine.select_mode(Mode::Area);
+        assert_eq!(machine.highlight(), Some(Rect::new(300, 300, 200, 200)));
+    }
+
+    #[test]
+    fn the_mode_and_the_pointer_toggle_are_remembered() {
+        let mut machine = square();
+        assert_eq!(
+            (machine.mode(), machine.with_pointer()),
+            (Mode::Area, false)
+        );
+        machine.select_mode(Mode::Window);
+        assert_eq!(machine.toggle_pointer(), Step::Redraw);
+        let mut machine = opened(&machine.remembered());
+        assert_eq!(
+            (machine.mode(), machine.with_pointer()),
+            (Mode::Window, true)
+        );
+        machine.select_mode(Mode::Area);
+        assert_eq!(rect(&machine), Rect::new(300, 300, 200, 200));
+        machine.toggle_pointer();
+        assert!(!machine.with_pointer());
     }
 }
