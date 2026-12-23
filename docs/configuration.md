@@ -5,7 +5,7 @@ Settings live in `~/.config/rustwm/config.toml`. Copy [resources/config.toml](..
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `output.scale` | guessed from pixel density | Output scale, e.g. `1.25` |
-| `output.monitor.<name>.scale` | `output.scale` | The scale of the monitor on one connector, e.g. `[output.monitor.DP-1]` |
+| `output.monitor.<name>.scale` | `output.scale` | The scale of the monitor on one connector, e.g. `[output.monitor.DP-1]`. The log names each connector when it is used (`output added output="DP-1"`), and `ls /sys/class/drm` lists them all, as `card1-DP-1` |
 | `output.monitor.<name>.x`, `y` | in a row, a built-in panel first, then by name | Where that monitor's top left corner is relative to the others', in logical pixels (pixels divided by the scale). Set both; from the command line with `rustwm config set output.monitor.DP-1 '{ x = 0, y = 0 }'`. Monitors without a position go to the right, and if two overlap, or one touches none of the others along an edge, all go in the row |
 | `input.pointer_speed` | `0.0` | Pointer acceleration, `-1.0` to `1.0` |
 | `input.natural_scroll` | `false` | Touchpad content follows the fingers |
