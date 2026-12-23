@@ -9,7 +9,7 @@ use smithay::{
     },
     desktop::layer_map_for_output,
     input::{
-        keyboard::{FilterResult, Keycode, Keysym, KeysymHandle},
+        keyboard::{FilterResult, KeyboardTarget, Keycode, Keysym, KeysymHandle},
         pointer::{AxisFrame, ButtonEvent, MotionEvent, RelativeMotionEvent},
     },
     reexports::calloop::timer::{TimeoutAction, Timer},
@@ -209,7 +209,8 @@ impl State {
         // reflects it: on Super's release, `logo` is false.
         let mut action = None;
         let mut typed = None;
-        keyboard.input::<(), _>(
+        let mods_before = keyboard.modifier_state();
+        let intercepted = keyboard.input::<(), _>(
             self,
             keycode,
             key_state,
@@ -265,6 +266,19 @@ impl State {
                 }
             },
         );
+
+        // Smithay keeps an intercepted key's modifiers from the client too.
+        // The client has to know them, or a Shift pressed in the screenshot
+        // overlay and still held when it closes would do nothing in the
+        // window, and one released there would stay down.
+        let mods = keyboard.modifier_state();
+        if intercepted.is_some()
+            && mods != mods_before
+            && let Some(focus) = keyboard.current_focus()
+        {
+            let seat = self.seat.clone();
+            KeyboardTarget::modifiers(&focus, &seat, self, mods, serial);
+        }
 
         if let Some(action) = action {
             self.perform(action, typed);
@@ -352,7 +366,7 @@ impl State {
                     self.screenshot_window(id);
                 }
             }
-            Action::ScreenshotOverlay { .. } => self.open_screenshot_overlay(),
+            Action::ScreenshotOverlay => self.open_screenshot_overlay(),
             Action::ScreenshotConfirm => self.screenshot_overlay_confirm(),
             Action::ScreenshotCancel => self.screenshot_overlay_cancel(),
             Action::Spawn(app) => {

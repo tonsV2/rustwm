@@ -3,6 +3,7 @@
 //! in `machine.rs` and the drawing in `draw.rs`; this file connects them to
 //! the compositor: captures, input and render elements.
 
+use anyhow::Context;
 use serde::Serialize;
 use smithay::{
     backend::{
@@ -12,9 +13,10 @@ use smithay::{
                 Id, Kind,
                 memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
                 solid::SolidColorRenderElement,
+                texture::{TextureBuffer, TextureRenderElement},
                 utils::RescaleRenderElement,
             },
-            gles::{GlesError, GlesRenderer},
+            gles::GlesTexture,
             utils::CommitCounter,
         },
     },
@@ -26,7 +28,7 @@ use tracing::{info, warn};
 
 use super::{
     Image,
-    draw::{self, Bar, Hit},
+    draw::{self, Bar},
     machine::{Machine, Screen, Selection, Step, Target},
 };
 use crate::{
@@ -49,7 +51,7 @@ struct Frame {
     area: Rect,
     scale: f64,
     image: Image,
-    buffer: MemoryRenderBuffer,
+    texture: TextureBuffer<GlesTexture>,
 }
 
 /// Names the flat rectangles for the renderer, in the order of
@@ -95,19 +97,20 @@ impl Frame {
     /// pixels, which are not always whole physical ones at a fractional scale,
     /// so the picture is given its size in physical pixels as if they were
     /// logical, and scaled back down.
-    fn element(&self, renderer: &mut GlesRenderer) -> Result<SwitcherElement, GlesError> {
-        let picture = MemoryRenderBufferRenderElement::from_buffer(
-            renderer,
+    fn element(&self) -> SwitcherElement {
+        let picture = TextureRenderElement::from_texture_buffer(
             Point::<f64, Physical>::default(),
-            &self.buffer,
+            &self.texture,
             None,
             None,
             None,
             Kind::Unspecified,
-        )?;
-        let picture =
-            RescaleRenderElement::from_element(picture, Point::default(), 1.0 / self.scale);
-        Ok(SwitcherElement::Frozen(picture))
+        );
+        SwitcherElement::Frozen(RescaleRenderElement::from_element(
+            picture,
+            Point::default(),
+            1.0 / self.scale,
+        ))
     }
 }
 
@@ -235,15 +238,18 @@ impl State {
             let mut image = self.capture_image(subject, false)?;
             image.make_opaque();
             let size = region.size.to_logical(1).to_buffer(1, Transform::Normal);
-            let buffer = MemoryRenderBuffer::from_slice(
+            let texture = TextureBuffer::from_memory(
+                self.backend.renderer(),
                 &image.pixels,
                 // Red, green, blue, alpha in memory.
                 Fourcc::Abgr8888,
                 size,
+                false,
                 1,
                 Transform::Normal,
                 Some(vec![Rectangle::from_size(size)]),
-            );
+            )
+            .context("cannot keep the frozen screen")?;
             frames.push(Frame {
                 area: Rect::new(
                     geometry.loc.x,
@@ -254,7 +260,7 @@ impl State {
                 scale: output.current_scale().fractional_scale(),
                 output,
                 image,
-                buffer,
+                texture,
             });
         }
         Ok(frames)
@@ -294,10 +300,10 @@ impl State {
             return false;
         };
         let pos = (pos.x, pos.y);
-        match (button, overlay.bar.hit(pos)) {
-            (BTN_RIGHT, _) => self.screenshot_overlay_cancel(),
-            (BTN_LEFT, Some(Hit::Capture)) => self.screenshot_overlay_confirm(),
-            (BTN_LEFT, None) => self.screenshot_overlay_input(|machine| machine.press(pos)),
+        match button {
+            BTN_RIGHT => self.screenshot_overlay_cancel(),
+            BTN_LEFT if overlay.bar.is_on_button(pos) => self.screenshot_overlay_confirm(),
+            BTN_LEFT => self.screenshot_overlay_input(|machine| machine.press(pos)),
             _ => {}
         }
         true
@@ -339,10 +345,7 @@ impl State {
             return elements;
         };
         elements.extend(overlay.shape_elements(index));
-        match overlay.frames[index].element(self.backend.renderer()) {
-            Ok(frame) => elements.push(frame),
-            Err(err) => warn!(?err, "failed to draw the frozen screen"),
-        }
+        elements.push(overlay.frames[index].element());
         elements
     }
 

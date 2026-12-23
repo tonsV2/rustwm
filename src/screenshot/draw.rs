@@ -106,13 +106,6 @@ pub struct Bar {
     capture: Rect,
 }
 
-/// What is under the pointer on the bar.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Hit {
-    Capture,
-    Panel,
-}
-
 impl Bar {
     /// The bar at the bottom of an output covering `area`.
     pub fn new(area: Rect) -> Self {
@@ -126,14 +119,10 @@ impl Bar {
         }
     }
 
-    pub fn hit(&self, pos: (f64, f64)) -> Option<Hit> {
-        if self.capture.contains(pos) {
-            Some(Hit::Capture)
-        } else if self.panel.contains(pos) {
-            Some(Hit::Panel)
-        } else {
-            None
-        }
+    /// Whether `pos` is on the button. The rest of the bar takes no presses,
+    /// so a selection can start there.
+    pub fn is_on_button(&self, pos: (f64, f64)) -> bool {
+        self.capture.contains(pos)
     }
 
     /// Draws the bar at `scale`; `ready` lights the button up.
@@ -250,13 +239,12 @@ mod tests {
     }
 
     #[test]
-    fn hits_on_the_bar() {
+    fn only_the_button_takes_presses() {
         let bar = Bar::new(Rect::new(1000, 0, 1280, 800));
-        assert_eq!(bar.hit((1640.0, 720.0)), Some(Hit::Capture));
+        assert!(bar.is_on_button((1640.0, 720.0)));
         let Rect { x, y, .. } = bar.panel;
-        assert_eq!(bar.hit((x as f64 + 2.0, y as f64 + 2.0)), Some(Hit::Panel));
-        assert_eq!(bar.hit((x as f64 - 1.0, y as f64)), None);
-        assert_eq!(bar.hit((1640.0, 780.0)), None);
+        assert!(!bar.is_on_button((x as f64 + 2.0, y as f64 + 2.0)));
+        assert!(!bar.is_on_button((1640.0, 780.0)));
     }
 
     #[test]

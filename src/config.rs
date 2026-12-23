@@ -143,7 +143,7 @@ pub struct CommandsConfig {
 
 /// Settings from when Print and Super+Shift+s ran outside commands. They are
 /// ignored with a warning, or a file that has them would not load at all.
-pub const REMOVED_COMMANDS: [&str; 2] = ["commands.screenshot", "commands.screenshot_area"];
+const REMOVED_COMMANDS: [&str; 2] = ["commands.screenshot", "commands.screenshot_area"];
 
 impl Default for CommandsConfig {
     fn default() -> Self {

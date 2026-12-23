@@ -16,7 +16,7 @@ use std::{
 use serde::Serialize;
 use toml_edit::{DocumentMut, InlineTable, Item, RawString, Table, TableLike, Value};
 
-use crate::config::{Config, REMOVED_COMMANDS};
+use crate::config::Config;
 
 /// What `rustwm config get --json` prints.
 #[derive(Debug, Serialize)]
@@ -40,7 +40,6 @@ pub fn settings(text: &str) -> Result<Settings, String> {
             *key = format!("commands.{rest}");
         }
     }
-    in_file.retain(|key| !REMOVED_COMMANDS.contains(&key.as_str()));
     in_file.sort();
     Ok(Settings { settings, in_file })
 }
@@ -85,9 +84,6 @@ pub fn set(text: &str, key: &str, value: &str) -> Result<String, String> {
     })?;
     keeping_line_endings(text, |text| {
         let mut document = parse_document(text)?;
-        if is_removed(&path) {
-            return Err(format!("{key} is gone; rustwm takes screenshots itself"));
-        }
         let path = with_section_alias(&document, path);
         set_in(document.as_table_mut(), &path, value, false)?;
         validate(document)
@@ -325,13 +321,6 @@ fn with_section_alias(document: &DocumentMut, mut path: Vec<String>) -> Vec<Stri
         path[0] = "shortcuts".to_string();
     }
     path
-}
-
-/// Whether `path` is a setting rustwm only accepts to ignore it. It can be
-/// unset, not set.
-fn is_removed(path: &[String]) -> bool {
-    let key = path.join(".").replacen("shortcuts.", "commands.", 1);
-    REMOVED_COMMANDS.contains(&key.as_str())
 }
 
 fn first_line(text: &str) -> &str {
@@ -700,23 +689,6 @@ tap_to_click = true
         ] {
             assert!(set(COMMENTED, key, value).is_err(), "{key} = {value}");
         }
-    }
-
-    #[test]
-    fn removed_settings_can_only_be_unset() {
-        let file = "[commands]\nmic_mute = \"\"\nscreenshot = \"grim\"\n";
-        for key in ["commands.screenshot_area", "shortcuts.screenshot"] {
-            assert!(set(file, key, "\"grim\"").is_err(), "{key}");
-        }
-        assert_eq!(
-            unset(file, "commands.screenshot").unwrap(),
-            "[commands]\nmic_mute = \"\"\n"
-        );
-        let settings = settings(file).unwrap();
-        assert_eq!(settings.in_file, ["commands.mic_mute"]);
-        assert!(!settings_text(&settings).unwrap().contains("grim"));
-        let json = serde_json::to_value(&settings.settings).unwrap();
-        assert!(json["commands"].get("screenshot").is_none());
     }
 
     #[test]
