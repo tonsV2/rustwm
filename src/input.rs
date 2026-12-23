@@ -361,10 +361,10 @@ impl State {
             Action::Screenshot(Shot::Screen) => self.screenshot_screen(),
             Action::Screenshot(Shot::Window) => {
                 if let Some(id) = self.shortcut_window() {
-                    self.screenshot_window(id);
+                    self.screenshot_window(id, false);
                 }
             }
-            Action::ScreenshotOverlay => self.open_screenshot_overlay(),
+            Action::ScreenshotOverlay { area } => self.open_screenshot_overlay(area),
             Action::ScreenshotConfirm => self.screenshot_overlay_confirm(),
             Action::ScreenshotCancel => self.screenshot_overlay_cancel(),
             Action::Spawn(app) => {

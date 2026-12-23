@@ -9,10 +9,10 @@ use smithay::{
         allocator::{Format, Fourcc},
         egl::EGLDevice,
         renderer::{
-            Bind, ExportMem, Offscreen,
+            Bind, Color32F, ExportMem, Offscreen,
             damage::OutputDamageTracker,
             element::{
-                AsRenderElements, RenderElement,
+                AsRenderElements, Element, RenderElement,
                 surface::WaylandSurfaceRenderElement,
                 utils::{Relocate, RelocateRenderElement},
             },
@@ -26,18 +26,18 @@ use smithay::{
     },
     output::Output,
     reexports::{calloop::LoopHandle, wayland_server::protocol::wl_buffer::WlBuffer},
-    utils::{Physical, Rectangle, Scale, Size, Transform},
+    utils::{Physical, Point, Rectangle, Scale, Size, Transform},
     wayland::{foreign_toplevel_list::ForeignToplevelHandle, shm},
 };
 use tracing::{trace, warn};
 
 use crate::{
     capture::{
-        CaptureHandler, CaptureRequest, DMABUF_FORMAT, DmabufConstraints, Drawn, Subject, Target,
-        ToplevelPlace, image_copy::ImageCopyState, screencopy::ScreencopyState,
+        self, CaptureHandler, CaptureRequest, DMABUF_FORMAT, DmabufConstraints, Drawn, Subject,
+        Target, ToplevelPlace, image_copy::ImageCopyState, screencopy::ScreencopyState,
     },
     delegate_image_copy, delegate_screencopy,
-    screenshot::Image,
+    screenshot::{Image, PointerImage},
     state::{Backend, State},
     udev::{self, BACKGROUND, OutputElements},
 };
@@ -202,18 +202,44 @@ impl State {
         } = self.capture_scene(subject, cursor)?;
         let size = region.size;
         let mut tracker = OutputDamageTracker::new(size, scale, Transform::Normal);
-        let renderer = self.backend.renderer();
-        // Abgr8888 is red, green, blue, alpha in memory.
-        let mapping = render_and_read(renderer, &mut tracker, &elements, size, Fourcc::Abgr8888)?;
-        let pixels = renderer
-            .map_texture(&mapping)
-            .context("cannot read back the capture")?
-            .to_vec();
-        Ok(Image {
-            width: size.w as u32,
-            height: size.h as u32,
-            pixels,
-        })
+        render_image(
+            self.backend.renderer(),
+            &mut tracker,
+            &elements,
+            size,
+            BACKGROUND,
+        )
+    }
+
+    /// The pointer where it is on `output`, or `None` when it is hidden, on
+    /// another output or not drawn by rustwm.
+    pub fn capture_pointer(&mut self, output: &Output) -> anyhow::Result<Option<PointerImage>> {
+        let Some(screen) = capture::output_rect(output) else {
+            return Ok(None);
+        };
+        let scale = Scale::from(output.current_scale().fractional_scale());
+        let elements = self.pointer_elements(output);
+        let bounds = elements
+            .iter()
+            .map(|element| element.geometry(scale))
+            .reduce(|bounds, geometry| bounds.merge(geometry))
+            .and_then(|bounds| bounds.intersection(screen));
+        let Some(bounds) = bounds.filter(|bounds| !bounds.is_empty()) else {
+            return Ok(None);
+        };
+        let elements = relocated(elements, bounds.loc);
+        let mut tracker = OutputDamageTracker::new(bounds.size, scale, Transform::Normal);
+        let image = render_image(
+            self.backend.renderer(),
+            &mut tracker,
+            &elements,
+            bounds.size,
+            Color32F::TRANSPARENT,
+        )?;
+        Ok(Some(PointerImage {
+            image,
+            at: (bounds.loc.x, bounds.loc.y),
+        }))
     }
 
     fn capture_scene(&mut self, subject: Subject<'_>, cursor: bool) -> anyhow::Result<Scene> {
@@ -233,17 +259,8 @@ impl State {
         };
         // Elements are placed relative to the output; the region's corner
         // becomes the picture's.
-        let elements = self
-            .capture_elements(&output, cursor, window.as_ref())
-            .into_iter()
-            .map(|element| {
-                RelocateRenderElement::from_element(
-                    element,
-                    region.loc.upscale(-1),
-                    Relocate::Relative,
-                )
-            })
-            .collect();
+        let elements = self.capture_elements(&output, cursor, window.as_ref());
+        let elements = relocated(elements, region.loc);
         let scale = Scale::from(output.current_scale().fractional_scale());
         Ok(Scene {
             output,
@@ -254,9 +271,7 @@ impl State {
     }
 
     /// What the screen shows on `output`, front to back, or only `window`
-    /// and the pointer, as if no other window or overlay covered it. The
-    /// pointer is only drawn on the DRM backend; nested, the host window
-    /// shows its own.
+    /// and the pointer, as if no other window or overlay covered it.
     fn capture_elements(
         &mut self,
         output: &Output,
@@ -264,20 +279,8 @@ impl State {
         window: Option<&Window>,
     ) -> Vec<OutputElements> {
         let mut elements = Vec::new();
-        if cursor && let Backend::Udev(udev) = &mut self.backend {
-            let location = self
-                .seat
-                .get_pointer()
-                .map(|p| p.current_location())
-                .unwrap_or_default();
-            let scale = Scale::from(output.current_scale().fractional_scale());
-            elements.extend(udev::cursor_elements(
-                &mut udev.renderer,
-                &mut udev.cursors,
-                &mut self.cursor_status,
-                location,
-                scale,
-            ));
+        if cursor {
+            elements.extend(self.pointer_elements(output));
         }
         if let Some(window) = window {
             elements.extend(self.window_elements(output, window));
@@ -290,6 +293,26 @@ impl State {
             Err(err) => warn!(?err, "failed to collect window elements for capture"),
         }
         elements
+    }
+
+    /// The pointer, placed relative to `output`. Only the DRM backend draws
+    /// it; nested, the host window shows its own.
+    fn pointer_elements(&mut self, output: &Output) -> Vec<OutputElements> {
+        let Backend::Udev(udev) = &mut self.backend else {
+            return Vec::new();
+        };
+        let (Some(pointer), Some(geometry)) =
+            (self.seat.get_pointer(), self.space.output_geometry(output))
+        else {
+            return Vec::new();
+        };
+        udev::cursor_elements(
+            &mut udev.renderer,
+            &mut udev.cursors,
+            &mut self.cursor_status,
+            pointer.current_location() - geometry.loc.to_f64(),
+            Scale::from(output.current_scale().fractional_scale()),
+        )
     }
 
     /// `window` with its popups, where the screen shows it on `output`.
@@ -318,6 +341,39 @@ impl State {
     }
 }
 
+/// `elements` placed relative to `origin`.
+fn relocated(
+    elements: Vec<OutputElements>,
+    origin: Point<i32, Physical>,
+) -> Vec<RelocateRenderElement<OutputElements>> {
+    let offset = origin.upscale(-1);
+    elements
+        .into_iter()
+        .map(|element| RelocateRenderElement::from_element(element, offset, Relocate::Relative))
+        .collect()
+}
+
+fn render_image(
+    renderer: &mut GlesRenderer,
+    tracker: &mut OutputDamageTracker,
+    elements: &[impl RenderElement<GlesRenderer>],
+    size: Size<i32, Physical>,
+    background: impl Into<Color32F>,
+) -> anyhow::Result<Image> {
+    // Abgr8888 is red, green, blue, alpha in memory.
+    let format = Fourcc::Abgr8888;
+    let mapping = render_and_read(renderer, tracker, elements, size, format, background)?;
+    let pixels = renderer
+        .map_texture(&mapping)
+        .context("cannot read back the capture")?
+        .to_vec();
+    Ok(Image {
+        width: size.w as u32,
+        height: size.h as u32,
+        pixels,
+    })
+}
+
 /// Draws into a texture and reads it back in `format`.
 fn render_and_read(
     renderer: &mut GlesRenderer,
@@ -325,6 +381,7 @@ fn render_and_read(
     elements: &[impl RenderElement<GlesRenderer>],
     size: Size<i32, Physical>,
     format: Fourcc,
+    background: impl Into<Color32F>,
 ) -> anyhow::Result<GlesMapping> {
     let buffer_size = size.to_logical(1).to_buffer(1, Transform::Normal);
     let mut texture: GlesTexture = renderer
@@ -332,7 +389,7 @@ fn render_and_read(
         .context("cannot create texture")?;
     let mut framebuffer = renderer.bind(&mut texture).context("cannot bind texture")?;
     tracker
-        .render_output(renderer, &mut framebuffer, 0, elements, BACKGROUND)
+        .render_output(renderer, &mut framebuffer, 0, elements, background)
         .map_err(|err| anyhow!("{err:?}"))?;
     renderer
         .copy_framebuffer(&framebuffer, Rectangle::from_size(buffer_size), format)
@@ -348,7 +405,14 @@ fn render_to_shm(
     size: Size<i32, Physical>,
     buffer: &WlBuffer,
 ) -> anyhow::Result<()> {
-    let mapping = render_and_read(renderer, tracker, elements, size, Fourcc::Xrgb8888)?;
+    let mapping = render_and_read(
+        renderer,
+        tracker,
+        elements,
+        size,
+        Fourcc::Xrgb8888,
+        BACKGROUND,
+    )?;
     let pixels = renderer
         .map_texture(&mapping)
         .context("cannot read back the capture")?;

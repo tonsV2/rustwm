@@ -1,9 +1,10 @@
 //! What the screenshot overlay draws over the frozen screen and where: the
-//! dimming, the selection's border and handles, and the bar with the capture
-//! button. No Smithay, so the geometry can be unit tested in isolation.
+//! dimming, the selection's border and handles, and the bar with the modes,
+//! the pointer toggle and the capture button. No Smithay, so the geometry can be unit tested in isolation.
 
 use fontdue::Font;
 
+use super::machine::Mode;
 use crate::{
     layout::Rect,
     switcher::{ACCENT, BACKGROUND, Canvas, HIGHLIGHT, Image, RADIUS, TEXT_COLOR, TextStyle},
@@ -13,14 +14,26 @@ use crate::{
 const BORDER: f64 = 2.0;
 const HANDLE: f64 = 10.0;
 const PADDING: i32 = 12;
-const BUTTON_WIDTH: i32 = 128;
+const MODE_WIDTH: i32 = 84;
+const POINTER_WIDTH: i32 = 112;
+const CAPTURE_WIDTH: i32 = 128;
+/// Between the modes, the pointer toggle and the capture button.
+const GAP: i32 = 16;
 const BUTTON_HEIGHT: i32 = 40;
 const BUTTON_RADIUS: f32 = 10.0;
 const TEXT_SIZE: f32 = 14.0;
+const SWITCH_WIDTH: f32 = 32.0;
+const SWITCH_HEIGHT: f32 = 18.0;
+/// Between the switch and its knob.
+const SWITCH_INSET: f32 = 3.0;
 /// From the bottom of the output to the bottom of the bar.
 const BOTTOM_MARGIN: i32 = 48;
 
-const CAPTURE: &str = "Capture";
+const MODES: [(Mode, &str); 3] = [
+    (Mode::Area, "Area"),
+    (Mode::Screen, "Screen"),
+    (Mode::Window, "Window"),
+];
 
 /// Flat rectangles in physical pixels relative to the output. Those not
 /// needed are empty.
@@ -31,10 +44,24 @@ pub struct Shapes {
     pub dim: [Rect; 4],
 }
 
+/// How the undimmed part of the screen is marked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outline {
+    /// Handles, and a border outside it that hides nothing of an area.
+    Area,
+    /// A border inside it, so it also shows on a window filling the screen.
+    Window,
+    None,
+}
+
 /// The shapes on an output of `width` by `height` with `selection`, both in
-/// physical pixels, undimmed. The border is outside the selection, so it
-/// hides nothing of what is captured.
-pub fn shapes((width, height): (i32, i32), selection: Option<Rect>, scale: f64) -> Shapes {
+/// physical pixels, undimmed.
+pub fn shapes(
+    (width, height): (i32, i32),
+    selection: Option<Rect>,
+    outline: Outline,
+    scale: f64,
+) -> Shapes {
     let none = Rect::new(0, 0, 0, 0);
     let Some(Rect {
         x,
@@ -50,8 +77,13 @@ pub fn shapes((width, height): (i32, i32), selection: Option<Rect>, scale: f64) 
         };
     };
     let (right, bottom) = (x + w, y + h);
-    let line = (BORDER * scale).round() as i32;
-    let size = (HANDLE * scale).round() as i32;
+    let border = (BORDER * scale).round() as i32;
+    let (line, inset, size) = match outline {
+        Outline::Area => (border, 0, (HANDLE * scale).round() as i32),
+        Outline::Window => (border, border, 0),
+        Outline::None => (0, 0, 0),
+    };
+    let inner_height = (h - 2 * inset).max(0);
     let handle = |x: i32, y: i32| Rect::new(x - size / 2, y - size / 2, size, size);
     let (middle_x, middle_y) = (x + w / 2, y + h / 2);
     Shapes {
@@ -66,10 +98,20 @@ pub fn shapes((width, height): (i32, i32), selection: Option<Rect>, scale: f64) 
             handle(x, middle_y),
         ],
         border: [
-            Rect::new(x - line, y - line, w + 2 * line, line),
-            Rect::new(x - line, bottom, w + 2 * line, line),
-            Rect::new(x - line, y, line, h),
-            Rect::new(right, y, line, h),
+            Rect::new(
+                x - line + inset,
+                y - line + inset,
+                w + 2 * (line - inset),
+                line,
+            ),
+            Rect::new(
+                x - line + inset,
+                bottom - inset,
+                w + 2 * (line - inset),
+                line,
+            ),
+            Rect::new(x - line + inset, y + inset, line, inner_height),
+            Rect::new(right - inset, y + inset, line, inner_height),
         ],
         dim: [
             Rect::new(0, 0, width, y),
@@ -99,35 +141,76 @@ pub fn to_physical(rect: Rect, area: Rect, scale: f64, (width, height): (i32, i3
     Rect::new(left, top, right - left, bottom - top)
 }
 
-/// Where the bar and its button are, in logical coordinates.
+/// The part of `rect` inside `area`.
+pub fn intersection(rect: Rect, area: Rect) -> Option<Rect> {
+    let left = rect.x.max(area.x);
+    let top = rect.y.max(area.y);
+    let right = (rect.x + rect.width).min(area.x + area.width);
+    let bottom = (rect.y + rect.height).min(area.y + area.height);
+    (left < right && top < bottom).then(|| Rect::new(left, top, right - left, bottom - top))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Button {
+    Mode(Mode),
+    /// Whether the picture includes the pointer.
+    Pointer,
+    Capture,
+}
+
+/// What the bar shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct View {
+    pub mode: Mode,
+    pub with_pointer: bool,
+    /// Whether there is something to capture, which lights the button up.
+    pub ready: bool,
+}
+
+/// Where the bar and its buttons are, in logical coordinates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Bar {
     pub panel: Rect,
+    modes: [Rect; MODES.len()],
+    pointer: Rect,
     capture: Rect,
 }
 
 impl Bar {
     /// The bar at the bottom of an output covering `area`.
     pub fn new(area: Rect) -> Self {
-        let width = BUTTON_WIDTH + 2 * PADDING;
+        let modes_width = MODES.len() as i32 * MODE_WIDTH;
+        let width = modes_width + POINTER_WIDTH + CAPTURE_WIDTH + 2 * (GAP + PADDING);
         let height = BUTTON_HEIGHT + 2 * PADDING;
         let x = area.x + (area.width - width) / 2;
         let y = area.y + (area.height - BOTTOM_MARGIN - height).max(0);
+        let button = |x: i32, width: i32| Rect::new(x, y + PADDING, width, BUTTON_HEIGHT);
+        let modes_x = x + PADDING;
+        let pointer_x = modes_x + modes_width + GAP;
+        let capture_x = pointer_x + POINTER_WIDTH + GAP;
         Self {
             panel: Rect::new(x, y, width, height),
-            capture: Rect::new(x + PADDING, y + PADDING, BUTTON_WIDTH, BUTTON_HEIGHT),
+            modes: std::array::from_fn(|i| button(modes_x + i as i32 * MODE_WIDTH, MODE_WIDTH)),
+            pointer: button(pointer_x, POINTER_WIDTH),
+            capture: button(capture_x, CAPTURE_WIDTH),
         }
     }
 
-    /// Whether `pos` is on the button. The rest of the bar takes no presses,
-    /// so a selection can start there.
-    pub fn is_on_button(&self, pos: (f64, f64)) -> bool {
-        self.capture.contains(pos)
+    pub fn button_at(&self, pos: (f64, f64)) -> Option<Button> {
+        let modes = MODES.map(|(mode, _)| Button::Mode(mode));
+        modes
+            .into_iter()
+            .zip(self.modes)
+            .chain([
+                (Button::Pointer, self.pointer),
+                (Button::Capture, self.capture),
+            ])
+            .find(|(_, rect)| rect.contains(pos))
+            .map(|(button, _)| button)
     }
 
-    /// Draws the bar at `scale`; `ready` lights the button up.
-    pub fn draw(&self, font: Option<&Font>, ready: bool, scale: f64) -> Image {
-        let Bar { panel, capture } = self;
+    pub fn draw(&self, font: Option<&Font>, view: View, scale: f64) -> Image {
+        let panel = self.panel;
         let width = (panel.width as f64 * scale).round() as i32;
         let height = (panel.height as f64 * scale).round() as i32;
         let mut canvas = Canvas::new(width, height);
@@ -138,20 +221,56 @@ impl Bar {
             RADIUS * s,
             BACKGROUND,
         );
-        let x = (capture.x - panel.x) as f32 * s;
-        let y = (capture.y - panel.y) as f32 * s;
-        let (w, h) = (capture.width as f32 * s, capture.height as f32 * s);
-        let color = if ready { ACCENT } else { HIGHLIGHT };
-        canvas.rounded_rect((x, y, w, h), BUTTON_RADIUS * s, color);
-        if let Some(font) = font {
-            let style = TextStyle {
-                size: TEXT_SIZE * s,
-                color: TEXT_COLOR,
-            };
-            canvas.centred_text(font, CAPTURE, style, x + w / 2.0, w, y + h / 2.0);
+        let placed = |rect: Rect| {
+            let x = (rect.x - panel.x) as f32 * s;
+            let y = (rect.y - panel.y) as f32 * s;
+            (x, y, rect.width as f32 * s, rect.height as f32 * s)
+        };
+        let label = |canvas: &mut Canvas, text: &str, (x, y, w, h): (f32, f32, f32, f32)| {
+            if let Some(font) = font {
+                let style = TextStyle {
+                    size: TEXT_SIZE * s,
+                    color: TEXT_COLOR,
+                };
+                canvas.centred_text(font, text, style, x + w / 2.0, w, y + h / 2.0);
+            }
+        };
+
+        for ((mode, name), rect) in MODES.into_iter().zip(self.modes) {
+            let rect = placed(rect);
+            if mode == view.mode {
+                canvas.rounded_rect(rect, BUTTON_RADIUS * s, HIGHLIGHT);
+            }
+            label(&mut canvas, name, rect);
         }
+
+        let (x, y, w, h) = placed(self.pointer);
+        let switch = SWITCH_WIDTH * s;
+        draw_switch(&mut canvas, (x, y + h / 2.0), view.with_pointer, s);
+        label(&mut canvas, "Pointer", (x + switch, y, w - switch, h));
+
+        let rect = placed(self.capture);
+        let color = if view.ready { ACCENT } else { HIGHLIGHT };
+        canvas.rounded_rect(rect, BUTTON_RADIUS * s, color);
+        label(&mut canvas, "Capture", rect);
         canvas.into_image()
     }
+}
+
+/// A switch with its left edge's middle at (`x`, `middle`), at scale `s`.
+fn draw_switch(canvas: &mut Canvas, (x, middle): (f32, f32), on: bool, s: f32) {
+    let (width, height) = (SWITCH_WIDTH * s, SWITCH_HEIGHT * s);
+    let top = middle - height / 2.0;
+    let color = if on { ACCENT } else { HIGHLIGHT };
+    canvas.rounded_rect((x, top, width, height), height / 2.0, color);
+    let inset = SWITCH_INSET * s;
+    let knob = height - 2.0 * inset;
+    let knob_x = if on {
+        x + width - inset - knob
+    } else {
+        x + inset
+    };
+    canvas.rounded_rect((knob_x, top + inset, knob, knob), knob / 2.0, TEXT_COLOR);
 }
 
 #[cfg(test)]
@@ -175,7 +294,7 @@ mod tests {
             Some(Rect::new(70, 0, 30, 20)),
         ];
         for selection in selections {
-            let dim = shapes(SCREEN, selection, 1.0).dim;
+            let dim = shapes(SCREEN, selection, Outline::Area, 1.0).dim;
             for (x, y) in (0..SCREEN.1).flat_map(|y| (0..SCREEN.0).map(move |x| (x, y))) {
                 let selected = selection.is_some_and(|s| covering(&[s], x, y) == 1);
                 let expected = usize::from(!selected);
@@ -187,7 +306,7 @@ mod tests {
     #[test]
     fn the_border_surrounds_the_selection_without_covering_it() {
         let selection = Rect::new(20, 30, 40, 10);
-        let border = shapes(SCREEN, Some(selection), 1.5).border;
+        let border = shapes(SCREEN, Some(selection), Outline::Area, 1.5).border;
         for (x, y) in (30..40).flat_map(|y| (20..60).map(move |x| (x, y))) {
             assert_eq!(covering(&border, x, y), 0);
         }
@@ -198,17 +317,32 @@ mod tests {
     }
 
     #[test]
+    fn a_window_filling_the_screen_has_a_border_inside_it() {
+        let whole = Some(Rect::new(0, 0, 100, 80));
+        let border = shapes(SCREEN, whole, Outline::Window, 1.0).border;
+        for (x, y) in (0..80).flat_map(|y| (0..100).map(move |x| (x, y))) {
+            let edge = !(2..98).contains(&x) || !(2..78).contains(&y);
+            assert_eq!(covering(&border, x, y), usize::from(edge), "{x},{y}");
+        }
+        let border = shapes(SCREEN, whole, Outline::None, 1.0).border;
+        assert!(
+            border
+                .iter()
+                .all(|line| line.width == 0 || line.height == 0)
+        );
+    }
+
+    #[test]
     fn handles_are_centred_on_corners_and_edges() {
-        let handles = shapes(SCREEN, Some(Rect::new(20, 30, 40, 10)), 1.0).handles;
+        let selection = Some(Rect::new(20, 30, 40, 10));
+        let handles = shapes(SCREEN, selection, Outline::Area, 1.0).handles;
         assert_eq!(handles[0], Rect::new(15, 25, 10, 10));
         assert_eq!(handles[1], Rect::new(35, 25, 10, 10));
         assert_eq!(handles[4], Rect::new(55, 35, 10, 10));
-        assert!(
-            shapes(SCREEN, None, 1.0)
-                .handles
-                .iter()
-                .all(|h| h.width == 0)
-        );
+        for (selection, outline) in [(None, Outline::Area), (selection, Outline::Window)] {
+            let handles = shapes(SCREEN, selection, outline, 1.0).handles;
+            assert!(handles.iter().all(|h| h.width == 0));
+        }
     }
 
     #[test]
@@ -239,23 +373,68 @@ mod tests {
     }
 
     #[test]
-    fn only_the_button_takes_presses() {
-        let bar = Bar::new(Rect::new(1000, 0, 1280, 800));
-        assert!(bar.is_on_button((1640.0, 720.0)));
-        let Rect { x, y, .. } = bar.panel;
-        assert!(!bar.is_on_button((x as f64 + 2.0, y as f64 + 2.0)));
-        assert!(!bar.is_on_button((1640.0, 780.0)));
+    fn a_window_over_two_outputs_shows_a_part_on_each() {
+        let window = Rect::new(900, -10, 300, 100);
+        let part = |x| intersection(window, Rect::new(x, 0, 1000, 800));
+        assert_eq!(part(0), Some(Rect::new(900, 0, 100, 90)));
+        assert_eq!(part(1000), Some(Rect::new(1000, 0, 200, 90)));
+        assert_eq!(part(1200), None);
     }
 
     #[test]
-    fn the_button_lights_up_when_there_is_something_to_capture() {
+    fn every_button_is_hit_where_it_is_drawn() {
+        let bar = Bar::new(Rect::new(1000, 0, 1280, 800));
+        assert_eq!(bar.panel, Rect::new(1366, 688, 548, 64));
+        let at = |x: i32| bar.button_at((x as f64, 720.0));
+        for (first, last, button) in [
+            (1378, 1461, Button::Mode(Mode::Area)),
+            (1462, 1545, Button::Mode(Mode::Screen)),
+            (1546, 1629, Button::Mode(Mode::Window)),
+            (1646, 1757, Button::Pointer),
+            (1774, 1901, Button::Capture),
+        ] {
+            assert_eq!(at(first), Some(button));
+            assert_eq!(at(last), Some(button));
+        }
+        for gap in [1377, 1630, 1645, 1758, 1773, 1902] {
+            assert_eq!(at(gap), None, "{gap}");
+        }
+        assert_eq!(bar.button_at((1400.0, 699.0)), None);
+        assert_eq!(bar.button_at((1400.0, 740.0)), None);
+    }
+
+    #[test]
+    fn the_bar_shows_the_mode_the_toggle_and_whether_it_is_ready() {
         let bar = Bar::new(Rect::new(0, 0, 1280, 800));
-        let pixel = |ready| {
-            let image = bar.draw(None, ready, 1.5);
-            assert_eq!((image.width, image.height), (228, 96));
-            let i = ((image.height / 2 * image.width + image.width / 2) * 4) as usize;
-            image.pixels[i..i + 4].to_vec()
+        let view = View {
+            mode: Mode::Area,
+            with_pointer: false,
+            ready: false,
         };
-        assert_ne!(pixel(true), pixel(false));
+        let image = |view| {
+            let image = bar.draw(None, view, 1.5);
+            assert_eq!((image.width, image.height), (822, 96));
+            image.pixels
+        };
+        let views = [
+            view,
+            View {
+                mode: Mode::Window,
+                ..view
+            },
+            View {
+                with_pointer: true,
+                ..view
+            },
+            View {
+                ready: true,
+                ..view
+            },
+        ];
+        for (i, &a) in views.iter().enumerate() {
+            for &b in &views[i + 1..] {
+                assert!(image(a) != image(b), "{a:?} {b:?}");
+            }
+        }
     }
 }
