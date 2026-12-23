@@ -112,6 +112,9 @@ pub struct Mods {
 pub enum Action {
     /// Open the overview, or close it if it is open (a Super tap).
     ToggleOverview,
+    /// Zoom the open overview out to all desktops (a second Super tap right
+    /// after the one that opened it).
+    ZoomOverview,
     /// Close the overview without doing anything (Escape).
     CloseOverview,
     /// Focus the highlighted window or start the highlighted search result
@@ -258,11 +261,21 @@ impl Outcome {
     }
 }
 
+/// How long after the Super tap that opened the overview, in milliseconds, a
+/// second one still zooms it out rather than closing it.
+const DOUBLE_TAP: u32 = 300;
+
 #[derive(Debug, Default)]
 pub struct Bindings {
     /// Super is down and nothing else has happened since, so releasing it
     /// toggles the overview. Deciding on release avoids any timeout.
     super_tap: bool,
+    /// When a Super tap last opened the overview, until any other key or a
+    /// button is pressed.
+    opened_at: Option<u32>,
+    /// The time of the key event in milliseconds, which may wrap around. The
+    /// caller sets this before each key.
+    pub time: u32,
     /// No arrow has been pressed yet in the current Super hold.
     first_in_hold: bool,
     /// Keycodes whose press was consumed. Their release must be consumed
@@ -287,6 +300,9 @@ pub struct Bindings {
     /// Whether the overview's search has text. The caller sets this before
     /// each key; with text, Left, Right and Escape work on the text.
     pub overview_text: bool,
+    /// Whether the overview is zoomed out to all desktops. The caller sets
+    /// this before each key; the digits then pick a desktop.
+    pub overview_desktops: bool,
     /// Whether a menu of the panel, open in front of the overview, has the
     /// keyboard. The caller sets this before each key. While it does, keys
     /// go to the menu instead of the overview, except the ones in
@@ -324,6 +340,7 @@ impl Bindings {
     /// later.
     pub fn swallow(&mut self, keycode: u32) -> Outcome {
         self.super_tap = false;
+        self.opened_at = None;
         self.suppressed.insert(keycode);
         Outcome::intercept(None)
     }
@@ -332,9 +349,13 @@ impl Bindings {
     /// modifier, so it must not open the overview on release.
     pub fn pointer_button(&mut self) {
         self.super_tap = false;
+        self.opened_at = None;
     }
 
     fn press(&mut self, keycode: u32, key: Key, mods: Mods) -> Outcome {
+        if key != Key::Super {
+            self.opened_at = None;
+        }
         if self.locked {
             self.super_tap = false;
             return self.consume(keycode, locked_action(key));
@@ -369,6 +390,7 @@ impl Bindings {
             self.suppressed.insert(keycode);
             let action = self
                 .super_shortcut(key, mods)
+                .or_else(|| self.desktop_digit(key, mods))
                 .or_else(|| overview_action(key, mods, self.overview_text));
             return Outcome::intercept(action);
         }
@@ -432,6 +454,15 @@ impl Bindings {
         }
     }
 
+    fn desktop_digit(&self, key: Key, mods: Mods) -> Option<Action> {
+        match key {
+            Key::Digit(n) if self.overview_desktops && mods == Mods::default() => {
+                Desktop::from_number(n).map(Action::SwitchDesktop)
+            }
+            _ => None,
+        }
+    }
+
     /// Intercepts a press that triggers `action`, and remembers to intercept
     /// its release too. Presses without an action reach the client.
     fn consume(&mut self, keycode: u32, action: Option<Action>) -> Outcome {
@@ -457,11 +488,23 @@ impl Bindings {
             self.super_tap = false;
         }
         let action = match key {
-            Key::Super if std::mem::take(&mut self.super_tap) => Some(Action::ToggleOverview),
+            Key::Super if std::mem::take(&mut self.super_tap) => Some(self.tap_action()),
             Key::Alt => Some(Action::FinishSwitch),
             _ => None,
         };
         Outcome::forward(action)
+    }
+
+    fn tap_action(&mut self) -> Action {
+        let opened_at = self.opened_at.take();
+        if !self.overview {
+            self.opened_at = Some(self.time);
+            return Action::ToggleOverview;
+        }
+        match opened_at {
+            Some(at) if self.time.wrapping_sub(at) <= DOUBLE_TAP => Action::ZoomOverview,
+            _ => Action::ToggleOverview,
+        }
     }
 }
 
@@ -711,6 +754,90 @@ mod tests {
         assert_eq!(
             b.key(SUPER, Key::Super, false, none()),
             Outcome::forward(Some(Action::ToggleOverview))
+        );
+    }
+
+    fn tap_super(b: &mut Bindings, time: u32) -> Option<Action> {
+        b.time = time;
+        b.key(SUPER, Key::Super, true, logo());
+        b.key(SUPER, Key::Super, false, none()).action
+    }
+
+    #[test]
+    fn a_quick_second_super_tap_zooms_out_and_a_third_closes() {
+        // The clock wraps around between the taps.
+        let start = u32::MAX - 100;
+        let mut b = Bindings::default();
+        assert_eq!(tap_super(&mut b, start), Some(Action::ToggleOverview));
+        b.overview = true;
+        assert_eq!(
+            tap_super(&mut b, start.wrapping_add(DOUBLE_TAP)),
+            Some(Action::ZoomOverview)
+        );
+        b.overview_desktops = true;
+        assert_eq!(
+            tap_super(&mut b, start.wrapping_add(DOUBLE_TAP + 100)),
+            Some(Action::ToggleOverview)
+        );
+    }
+
+    #[test]
+    fn a_later_second_super_tap_closes_the_overview() {
+        let mut b = Bindings::default();
+        tap_super(&mut b, 1000);
+        b.overview = true;
+        assert_eq!(
+            tap_super(&mut b, 1001 + DOUBLE_TAP),
+            Some(Action::ToggleOverview)
+        );
+        // That tap closed it, so the next one opens it, however soon.
+        b.overview = false;
+        assert_eq!(
+            tap_super(&mut b, 1101 + DOUBLE_TAP),
+            Some(Action::ToggleOverview)
+        );
+    }
+
+    #[test]
+    fn a_key_or_a_click_between_two_super_taps_keeps_them_apart() {
+        let between: [fn(&mut Bindings); 3] = [
+            |b| {
+                b.key(A, Key::Char('a'), true, none());
+            },
+            |b| {
+                b.swallow(A);
+            },
+            Bindings::pointer_button,
+        ];
+        for interrupt in between {
+            let mut b = Bindings::default();
+            tap_super(&mut b, 1000);
+            b.overview = true;
+            interrupt(&mut b);
+            assert_eq!(tap_super(&mut b, 1100), Some(Action::ToggleOverview));
+        }
+    }
+
+    #[test]
+    fn digits_pick_a_desktop_only_while_zoomed_out() {
+        let mut b = Bindings {
+            overview: true,
+            overview_desktops: true,
+            ..Bindings::default()
+        };
+        let mut press = |key, mods| b.key(THREE, key, true, mods).action;
+        assert_eq!(
+            press(Key::Digit(3), none()),
+            Some(Action::SwitchDesktop(desktop(3)))
+        );
+        assert_eq!(press(Key::Digit(0), none()), Some(Action::OverviewType));
+        assert_eq!(press(Key::Digit(3), shift()), Some(Action::OverviewType));
+        assert_eq!(press(Key::Char('a'), none()), Some(Action::OverviewType));
+        assert_eq!(press(Key::Escape, none()), Some(Action::CloseOverview));
+        b.overview_desktops = false;
+        assert_eq!(
+            b.key(THREE, Key::Digit(3), true, none()).action,
+            Some(Action::OverviewType)
         );
     }
 
