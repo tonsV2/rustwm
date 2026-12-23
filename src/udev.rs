@@ -429,7 +429,7 @@ fn add_screen(state: &mut State, info: connector::Info, crtc: crtc::Handle) {
     let mode = Mode::from(drm_mode);
     let name = format!("{}-{}", info.interface().as_str(), info.interface_id());
     let (phys_w, phys_h) = info.size().unwrap_or((0, 0));
-    let scale = output_scale(&state.config.output, mode, phys_w);
+    let scale = output_scale(&state.config.output, &name, mode, phys_w);
 
     let output = Output::new(
         name.clone(),
@@ -488,9 +488,7 @@ fn add_screen(state: &mut State, info: connector::Info, crtc: crtc::Handle) {
         gamma,
     });
 
-    state.cancel_screenshot_overlay();
-    state.space.map_output(&output, (0, 0));
-    state.adopt_windows(&output);
+    state.add_output(&output);
     if let Some(pointer) = state.seat.get_pointer() {
         let center = (
             mode.size.w as f64 / scale / 2.0,
@@ -503,9 +501,9 @@ fn add_screen(state: &mut State, info: connector::Info, crtc: crtc::Handle) {
     apply_gamma(state);
 }
 
-fn output_scale(config: &OutputConfig, mode: Mode, width_mm: u32) -> f64 {
+fn output_scale(config: &OutputConfig, name: &str, mode: Mode, width_mm: u32) -> f64 {
     config
-        .scale
+        .scale_of(name)
         .unwrap_or_else(|| auto_scale(mode.size.w, width_mm))
         .clamp(1.0, 4.0)
 }
@@ -531,7 +529,7 @@ pub fn rescale_output(state: &mut State) {
         return;
     };
     let width_mm = output.physical_properties().size.w.max(0) as u32;
-    let scale = output_scale(&state.config.output, mode, width_mm);
+    let scale = output_scale(&state.config.output, &output.name(), mode, width_mm);
     if scale == output.current_scale().fractional_scale() {
         return;
     }
@@ -549,9 +547,7 @@ fn remove_screen(state: &mut State) {
         return;
     };
     info!(output = screen.output.name(), "output removed");
-    state.cancel_screenshot_overlay();
-    state.output_power_removed(&screen.output);
-    state.space.unmap_output(&screen.output);
+    state.remove_output(&screen.output);
     state.display_handle.disable_global::<State>(screen.global);
 }
 

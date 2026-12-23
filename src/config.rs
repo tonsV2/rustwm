@@ -5,7 +5,7 @@
 //! compositor. Saving the file applies it while rustwm runs (see
 //! [`crate::reload`]).
 
-use std::{env, fs, path::PathBuf};
+use std::{collections::BTreeMap, env, fs, path::PathBuf};
 
 use serde::{Deserialize, Serialize, de::IgnoredAny};
 use tracing::{info, warn};
@@ -45,6 +45,57 @@ pub struct OutputConfig {
     /// Output scale, such as 1.25. Unset means a guess from the monitor's
     /// pixel density.
     pub scale: Option<f64>,
+    /// Settings of single monitors, by connector name, such as `DP-1`.
+    pub monitor: BTreeMap<String, MonitorConfig>,
+}
+
+impl OutputConfig {
+    /// The configured scale of the monitor on connector `name`.
+    pub fn scale_of(&self, name: &str) -> Option<f64> {
+        self.monitor
+            .get(name)
+            .and_then(|monitor| monitor.scale)
+            .or(self.scale)
+    }
+
+    /// What is wrong with the values, which TOML alone cannot check.
+    fn problem(&self) -> Option<String> {
+        self.monitor.iter().find_map(|(name, monitor)| {
+            if monitor.x.is_some() != monitor.y.is_some() {
+                return Some(format!("set both x and y of output.monitor.{name}"));
+            }
+            let too_far = [monitor.x, monitor.y]
+                .into_iter()
+                .flatten()
+                .any(|n| !(-MAX_POSITION..=MAX_POSITION).contains(&n));
+            too_far.then(|| {
+                format!(
+                    "x and y of output.monitor.{name} must be from -{MAX_POSITION} to {MAX_POSITION}"
+                )
+            })
+        })
+    }
+}
+
+/// How far from the origin a monitor may be placed; far beyond any real
+/// arrangement, and small enough that adding monitor sizes cannot overflow.
+const MAX_POSITION: i32 = 100_000;
+
+#[derive(Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct MonitorConfig {
+    /// Instead of `output.scale`.
+    pub scale: Option<f64>,
+    /// Where the monitor's top left corner is, in logical pixels, relative
+    /// to the other monitors'. Unset means to the right of them.
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+}
+
+impl MonitorConfig {
+    pub fn position(&self) -> Option<(i32, i32)> {
+        self.x.zip(self.y)
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq)]
@@ -497,7 +548,11 @@ impl Config {
         // A rate of 0 would divide by zero when timing repeats.
         config.keyboard.repeat_delay = config.keyboard.repeat_delay.max(0);
         config.keyboard.repeat_rate = config.keyboard.repeat_rate.max(1);
-        if let Some(problem) = config.night_light.problem() {
+        if let Some(problem) = config
+            .output
+            .problem()
+            .or_else(|| config.night_light.problem())
+        {
             return Err(serde::de::Error::custom(problem));
         }
         if let Some(key) = non_finite(&toml::from_str(text)?, "") {
@@ -568,6 +623,27 @@ mod tests {
         assert!(config.input.natural_scroll);
         assert!(!config.input.tap_to_click);
         assert_eq!(config.input.click_method, ClickMethod::Areas);
+    }
+
+    #[test]
+    fn monitors_parse() {
+        let old = Config::parse("[output]\nscale = 1.25\n").unwrap().output;
+        assert!(old.monitor.is_empty());
+        assert_eq!(old.scale_of("DP-1"), Some(1.25));
+
+        let output = Config::parse(
+            "[output]\nscale = 1.25\n\n[output.monitor.DP-1]\nscale = 2\nx = -1920\ny = 0\n\n[output.monitor.eDP-1]\nx = 0\ny = 0\n",
+        )
+        .unwrap()
+        .output;
+        assert_eq!(output.monitor["DP-1"].position(), Some((-1920, 0)));
+        assert_eq!(output.scale_of("DP-1"), Some(2.0));
+        assert_eq!(output.scale_of("eDP-1"), Some(1.25));
+
+        for bad in ["x = 0", "y = 0", "x = 0\ny = 2147483647", "enabled = false"] {
+            let text = format!("[output.monitor.DP-1]\n{bad}\n");
+            assert!(Config::parse(&text).is_err(), "{bad}");
+        }
     }
 
     #[test]

@@ -468,10 +468,8 @@ impl State {
             self.step_switch(down);
             return;
         };
-        let pointer = self.seat.get_pointer().map(|p| p.current_location());
-        let screen = pointer
-            .and_then(|pos| self.space.output_under(pos).next().cloned())
-            .or_else(|| self.primary_output())
+        let screen = self
+            .active_output()
             .and_then(|output| self.space.output_geometry(&output))
             .map(|geometry| (geometry.size.w, geometry.size.h));
         let panel = match screen {

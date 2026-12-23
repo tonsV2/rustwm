@@ -88,6 +88,7 @@ use crate::{
     logind::Logind,
     night_light::NightLight,
     osd::Osd,
+    outputs::{self, OutputInfo},
     overview::Overview,
     panel::Panel,
     screenshot::Screenshots,
@@ -485,8 +486,14 @@ impl State {
             }
             return;
         }
-        for window in self.space.elements() {
-            window.send_frame(output, time, throttle, |_, _| Some(output.clone()));
+        for window in self
+            .windows
+            .iter()
+            .filter(|w| &w.output == output && w.on_screen())
+        {
+            window
+                .window
+                .send_frame(output, time, throttle, |_, _| Some(output.clone()));
         }
         let mut layers = layer_map_for_output(output);
         for layer in layers.layers() {
@@ -495,21 +502,111 @@ impl State {
         layers.cleanup();
     }
 
+    /// Puts a new output into the arrangement. No window moves to it, except
+    /// those left without an output when the last one went away.
+    pub fn add_output(&mut self, output: &Output) {
+        self.cancel_screenshot_overlay();
+        self.space.map_output(output, (0, 0));
+        self.arrange_outputs();
+        self.adopt_windows(output);
+    }
+
+    /// Takes `output` out of the arrangement and moves its windows to the
+    /// first one left. Without any they wait for the next output.
+    pub fn remove_output(&mut self, output: &Output) {
+        self.cancel_screenshot_overlay();
+        self.output_power_removed(output);
+        self.space.unmap_output(output);
+        // Launchers and the like hold the keyboard until they are closed.
+        for layer in layer_map_for_output(output).layers() {
+            layer.layer_surface().send_close();
+        }
+        self.arrange_outputs();
+        if let Some(first) = self.first_output() {
+            self.adopt_windows(&first);
+        }
+    }
+
+    /// Moves every output to its place, which may have changed because one
+    /// was added, removed or rescaled or the config changed, and brings the
+    /// pointer back if it is no longer on one.
+    pub fn arrange_outputs(&mut self) {
+        let (outputs, infos): (Vec<Output>, Vec<OutputInfo>) = self
+            .space
+            .outputs()
+            .filter_map(|output| {
+                let size = self.space.output_geometry(output)?.size;
+                let info = OutputInfo {
+                    name: output.name(),
+                    size: (size.w, size.h),
+                };
+                Some((output.clone(), info))
+            })
+            .unzip();
+        let pointer = self.seat.get_pointer().map(|p| p.current_location());
+        // In the order they were added, since a new output still lies over
+        // the one at the origin.
+        let under_pointer = pointer.and_then(|pos| {
+            let mut areas = outputs.iter().map(|o| (o, self.space.output_geometry(o)));
+            let (output, area) =
+                areas.find(|(_, area)| area.is_some_and(|area| area.to_f64().contains(pos)))?;
+            Some((output, area?.loc))
+        });
+
+        let positions = outputs::arrange(&infos, &self.config.output.monitor);
+        let mut moved = Vec::new();
+        for (output, position) in outputs.iter().zip(positions) {
+            if self.space.output_geometry(output).map(|geo| geo.loc) == Some(position.into()) {
+                continue;
+            }
+            info!(output = output.name(), ?position, "output placed");
+            self.space.map_output(output, position);
+            output.change_current_state(None, None, None, Some(position.into()));
+            moved.push(output);
+        }
+        if !moved.is_empty() {
+            self.cancel_screenshot_overlay();
+        }
+        for output in moved {
+            self.relayout_output(output);
+            self.centre_floating(output);
+        }
+
+        let Some(pointer) = pointer else {
+            return;
+        };
+        // The pointer stays where it is on its output.
+        let carried = under_pointer
+            .and_then(|(output, old)| Some(self.space.output_geometry(output)?.loc - old))
+            .map_or(pointer, |shift| pointer + shift.to_f64());
+        let pos = self.clamp_to_screen(carried);
+        if pos != pointer
+            && let Some(handle) = self.seat.get_pointer()
+        {
+            handle.set_location(pos);
+            self.refresh_pointer_focus();
+        }
+    }
+
     /// Moves windows whose output went away onto `output` and lays them out
-    /// there. With a single output, this is how windows survive a monitor
-    /// being replaced.
-    pub fn adopt_windows(&mut self, output: &Output) {
+    /// there.
+    fn adopt_windows(&mut self, output: &Output) {
         let known: Vec<Output> = self.space.outputs().cloned().collect();
         let mut adopted = Vec::new();
         for window in &mut self.windows {
             if !known.contains(&window.output) {
                 window.output = output.clone();
+                window.follow_output_scale();
                 adopted.push(window.id);
             }
+        }
+        if adopted.is_empty() {
+            return;
         }
         for id in adopted {
             self.apply_layout(id);
         }
+        self.centre_floating(output);
     }
 
     pub fn next_window_id(&mut self) -> WindowId {
@@ -537,12 +634,32 @@ impl State {
         }
     }
 
-    /// The output new windows and layer surfaces go to.
-    ///
-    /// With a single output this is simply that output. Multi-monitor support
-    /// would pick the output under the pointer here instead.
-    pub fn primary_output(&self) -> Option<Output> {
-        self.space.outputs().next().cloned()
+    /// The output new windows and layer surfaces go to: the one under the
+    /// pointer, else the focused window's, else the first.
+    pub fn active_output(&self) -> Option<Output> {
+        let under_pointer = self
+            .seat
+            .get_pointer()
+            .and_then(|p| self.space.output_under(p.current_location()).next());
+        let focused = self
+            .focused_window()
+            .and_then(|id| self.window(id))
+            .map(|window| &window.output);
+        under_pointer
+            .or_else(|| focused.filter(|focused| self.space.outputs().any(|o| &o == focused)))
+            .cloned()
+            .or_else(|| self.first_output())
+    }
+
+    /// The leftmost output, the topmost of those.
+    pub fn first_output(&self) -> Option<Output> {
+        self.space
+            .outputs()
+            .min_by_key(|output| {
+                let location = output.current_location();
+                (location.x, location.y)
+            })
+            .cloned()
     }
 
     /// The part of `output` available to windows: its full area minus
@@ -654,6 +771,24 @@ impl State {
             .collect();
         for id in ids {
             self.apply_layout(id);
+        }
+    }
+
+    /// Centres the floating windows on `output` that have no parent to
+    /// follow, after the output or the windows moved.
+    fn centre_floating(&mut self, output: &Output) {
+        let floating: Vec<(WindowId, Window)> = self
+            .windows
+            .iter()
+            .filter(|w| &w.output == output && w.on_screen())
+            .filter(|w| w.layout.is_none() && !w.fullscreen && self.parent_of(w.id).is_none())
+            .map(|w| (w.id, w.window.clone()))
+            .collect();
+        for (id, element) in floating {
+            if let Some(location) = self.resting_location(id) {
+                self.move_element(element, location);
+                self.place_dialogs_of(id);
+            }
         }
     }
 

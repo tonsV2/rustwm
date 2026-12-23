@@ -9,6 +9,7 @@
 | `src/minimize.rs` | Minimizing windows with their dialogs, and restoring them when they are focused or picked |
 | `src/keyboard.rs` | Keybinding state machine, including the Super tap (no Smithay, unit tested) |
 | `src/keymap.rs` | Picks the keyboard layout: config, `XKB_DEFAULT_*`, then the system keyboard |
+| `src/outputs.rs` | Where the monitors go next to each other, and keeping the pointer on them (no Smithay, unit tested) |
 | `src/state.rs` | Compositor state and focus/layout plumbing |
 | `src/window.rs` | Managed window and its configure logic |
 | `src/input.rs` | Routes input events to bindings and clients |
@@ -25,7 +26,7 @@
 | `src/xwayland.rs` | Starts xwayland-satellite for X11 apps |
 | `src/commands.rs` | Runs the brightness and volume key commands |
 | `src/capture/` | Screen capture protocols (wlr-screencopy, ext-image-copy-capture) for screenshots and sharing the screen or a window; drawn in `src/handlers/capture.rs`, with the window list in `src/handlers/foreign_toplevel.rs` |
-| `src/screenshot/` | The screenshots rustwm takes itself: encoding them and the notification (`mod.rs`), the directory and file names (`file.rs`), pasting them from the clipboard (`clipboard.rs`), and the overlay to select an area: selecting (`machine.rs`, no Smithay, unit tested), drawing and geometry (`draw.rs`, no Smithay, unit tested) and its input and rendering (`overlay.rs`); drawn in `src/handlers/capture.rs` |
+| `src/screenshot/` | The screenshots rustwm takes itself: encoding them and the notification (`mod.rs`), the directory and file names (`file.rs`), pasting them from the clipboard (`clipboard.rs`), and the overlay to select an area, a screen or a window: selecting (`machine.rs`, no Smithay, unit tested), drawing and geometry (`draw.rs`, no Smithay, unit tested) and its input and rendering (`overlay.rs`); drawn in `src/handlers/capture.rs` |
 | `src/osd.rs` | On-screen brightness and volume indicator |
 | `src/reload.rs` | Applies the config file again when it is saved |
 | `src/config_edit.rs` | `rustwm config get\|set\|unset\|path`: reads and edits `config.toml` keeping its formatting (`toml_edit`), checks it with `Config::parse` and replaces it atomically (no Smithay, unit tested); the arguments are parsed in `src/main.rs` |

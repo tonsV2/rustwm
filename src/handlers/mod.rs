@@ -25,13 +25,15 @@ use smithay::{
     delegate_data_device, delegate_dmabuf, delegate_ext_data_control, delegate_fractional_scale,
     delegate_output, delegate_primary_selection, delegate_seat, delegate_single_pixel_buffer,
     delegate_viewporter, delegate_xdg_decoration,
+    desktop::find_popup_root_surface,
     input::{Seat, SeatHandler, SeatState, pointer::CursorImageStatus},
+    output::Output,
     reexports::{
         wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode,
         wayland_server::{Resource, protocol::wl_surface::WlSurface},
     },
     wayland::{
-        compositor::with_states,
+        compositor::{SurfaceData, get_parent, with_states},
         dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
         fractional_scale::{FractionalScaleHandler, with_fractional_scale},
         output::OutputHandler,
@@ -160,19 +162,53 @@ delegate_cursor_shape!(State);
 
 /// Tells each surface the output scale, so clients that support fractional
 /// scaling draw at exactly that resolution instead of a blurry whole
-/// number. With a single output every surface gets that output's scale.
+/// number. A surface not part of a window or a layer surface yet will most
+/// likely be shown on the active output.
 impl FractionalScaleHandler for State {
     fn new_fractional_scale(&mut self, surface: WlSurface) {
-        let Some(scale) = self
-            .primary_output()
-            .map(|o| o.current_scale().fractional_scale())
-        else {
-            return;
-        };
-        with_states(&surface, |states| {
-            with_fractional_scale(states, |fractional| fractional.set_preferred_scale(scale));
-        });
+        if let Some(output) = self.output_of(&surface).or_else(|| self.active_output()) {
+            send_scale(&surface, &output);
+        }
     }
+}
+
+impl State {
+    /// The output of the window or layer surface that `surface` is, or is a
+    /// subsurface or popup of.
+    fn output_of(&self, surface: &WlSurface) -> Option<Output> {
+        let mut root = tree_root(surface);
+        if let Some(popup) = self.popups.find_popup(&root) {
+            root = find_popup_root_surface(&popup).ok()?;
+        }
+        self.window_for_surface(&root)
+            .map(|window| window.output.clone())
+            .or_else(|| self.layer_for_surface(&root).map(|(output, _)| output))
+    }
+
+    /// Tells `surface`, new in the tree of `parent`, the scale of the output
+    /// that is on.
+    fn follow_parent_scale(&self, surface: &WlSurface, parent: &WlSurface) {
+        if let Some(output) = self.output_of(parent) {
+            send_scale(surface, &output);
+        }
+    }
+}
+
+fn tree_root(surface: &WlSurface) -> WlSurface {
+    let mut root = surface.clone();
+    while let Some(parent) = get_parent(&root) {
+        root = parent;
+    }
+    root
+}
+
+fn send_scale(surface: &WlSurface, output: &Output) {
+    let scale = output.current_scale().fractional_scale();
+    with_states(surface, |states| set_preferred_scale(states, scale));
+}
+
+pub fn set_preferred_scale(states: &SurfaceData, scale: f64) {
+    with_fractional_scale(states, |fractional| fractional.set_preferred_scale(scale));
 }
 delegate_fractional_scale!(State);
 

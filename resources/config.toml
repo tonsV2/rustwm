@@ -9,6 +9,13 @@
 # density. Fractional values such as 1.25 or 1.5 stay sharp in apps that
 # support fractional scaling (GTK 4, Qt 6, Firefox, Ghostty, ...).
 scale = 1.25
+# One monitor's own scale, and where its top left corner is relative to the
+# others', in logical pixels (set both x and y). Monitors without a position
+# go in a row to the right.
+# [output.monitor.DP-1]
+# scale = 1.5
+# x = 0
+# y = 0
 
 [input]
 # Pointer acceleration speed, from -1.0 (slowest) to 1.0 (fastest).
@@ -55,7 +62,7 @@ browser = 'gtk-launch "$(xdg-settings get default-web-browser)"'
 lock = "swaylock -f -c 000000 --indicator-idle-visible"
 
 [screenshot]
-# Where Print (a selected area), Shift+Print (the screen) and Alt+Print (the focused window) save screenshots; created if missing. `~` or `$HOME` at the start is your home directory. Without this line it is Screenshots in the pictures directory (`xdg-user-dir PICTURES`).
+# Where Print (a selected area, screen or window), Shift+Print (the screen) and Alt+Print (the focused window) save screenshots; created if missing. `~` or `$HOME` at the start is your home directory. Without this line it is Screenshots in the pictures directory (`xdg-user-dir PICTURES`).
 # directory = "~/Pictures/Screenshots"
 
 [switcher]

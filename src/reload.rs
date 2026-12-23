@@ -7,12 +7,13 @@ use smithay::{
     desktop::layer_map_for_output,
     output::Output,
     reexports::calloop::{Interest, Mode, PostAction, generic::Generic},
-    wayland::{compositor::with_states, fractional_scale::with_fractional_scale},
+    wayland::compositor::with_states,
 };
 use tracing::{info, warn};
 
 use crate::{
     config::{self, Config},
+    handlers::set_preferred_scale,
     keymap,
     state::{State, xkb_config},
     udev,
@@ -84,6 +85,7 @@ impl State {
         }
         if old.output != self.config.output {
             udev::rescale_output(self);
+            self.arrange_outputs();
         }
         if old.panel.command != self.config.panel.command
             || old.panel.position != self.config.panel.position
@@ -126,22 +128,19 @@ impl State {
     pub fn output_rescaled(&mut self, output: &Output) {
         self.cancel_screenshot_overlay();
         let scale = output.current_scale().fractional_scale();
-        let set_scale = |_: &_, states: &_| {
-            with_fractional_scale(states, |fractional| fractional.set_preferred_scale(scale));
-        };
-        for managed in &self.windows {
-            managed.window.with_surfaces(set_scale);
+        for window in self.windows.iter().filter(|w| &w.output == output) {
+            window.follow_output_scale();
         }
         let layers = layer_map_for_output(output)
             .layers()
             .cloned()
             .collect::<Vec<_>>();
         for layer in layers {
-            layer.with_surfaces(set_scale);
+            layer.with_surfaces(|_, states| set_preferred_scale(states, scale));
         }
         if let Some(lock) = self.lock_surface(output) {
             with_states(lock.wl_surface(), |states| {
-                set_scale(lock.wl_surface(), states)
+                set_preferred_scale(states, scale)
             });
         }
         layer_map_for_output(output).arrange();
