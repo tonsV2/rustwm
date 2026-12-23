@@ -383,6 +383,11 @@ impl State {
                     self.move_to_desktop(id, desktop);
                 }
             }
+            Action::MoveToOutput { right } => {
+                if let Some(id) = self.shortcut_window() {
+                    self.move_to_output(id, right);
+                }
+            }
             Action::TogglePin => {
                 if let Some(id) = self.shortcut_window() {
                     self.toggle_pin(id);

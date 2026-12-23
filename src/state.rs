@@ -618,6 +618,48 @@ impl State {
         self.centre_floating(output);
     }
 
+    /// Moves window `id`, on the current desktop, to the output on the right
+    /// or left of its own, if there is one, with the same layout there. Its
+    /// dialogs and its group go along.
+    pub fn move_to_output(&mut self, id: WindowId, right: bool) {
+        let Some(from) = self.window(id).map(|w| w.output.clone()) else {
+            return;
+        };
+        let Some(from) = self.output_rect(&from) else {
+            return;
+        };
+        let (outputs, areas): (Vec<Output>, Vec<Rect>) = self
+            .space
+            .outputs()
+            .filter_map(|output| Some((output.clone(), self.output_rect(output)?)))
+            .unzip();
+        let Some(index) = outputs::beside(from, &areas, right) else {
+            return;
+        };
+        let to = &outputs[index];
+        let moving = self.moving_with(id);
+        self.close_menus_of(&moving);
+        for window in self.windows.iter_mut().filter(|w| moving.contains(&w.id)) {
+            window.output = to.clone();
+            window.follow_output_scale();
+        }
+        for &window in &moving {
+            self.apply_layout(window);
+        }
+        // In front of the windows there, and floating ones centred.
+        for window in self.stacking_order_of(&moving) {
+            self.place_window(window);
+        }
+        info!(window = id.0, output = to.name(), "window moved to output");
+        self.sync_focus();
+        self.refresh_pointer_focus();
+    }
+
+    fn output_rect(&self, output: &Output) -> Option<Rect> {
+        let geo = self.space.output_geometry(output)?;
+        Some(Rect::new(geo.loc.x, geo.loc.y, geo.size.w, geo.size.h))
+    }
+
     pub fn next_window_id(&mut self) -> WindowId {
         self.next_window_id += 1;
         WindowId(self.next_window_id)
@@ -748,10 +790,9 @@ impl State {
             return;
         };
         let geometry = if window.fullscreen {
-            let Some(geo) = self.space.output_geometry(&window.output) else {
+            let Some(geometry) = self.output_rect(&window.output) else {
                 return;
             };
-            let geometry = Rect::new(geo.loc.x, geo.loc.y, geo.size.w, geo.size.h);
             window.configure_fullscreen(geometry);
             geometry
         } else {
