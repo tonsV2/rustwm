@@ -103,8 +103,10 @@ impl State {
             self.reconfigure_keyboard();
         }
         if old.output != self.config.output {
-            udev::rescale_output(self);
-            self.arrange_outputs();
+            for entry in self.output_overrides.values_mut() {
+                entry.follow_config();
+            }
+            self.apply_output_layout(&[]);
         }
         if old.panel.command != self.config.panel.command
             || old.panel.position != self.config.panel.position
@@ -164,6 +166,8 @@ impl State {
         }
         layer_map_for_output(output).arrange();
         self.relayout_output(output);
+        // A smaller mode or a rotation could leave them outside the output.
+        self.centre_floating(output);
     }
 }
 

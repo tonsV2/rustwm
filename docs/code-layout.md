@@ -10,10 +10,13 @@
 | `src/keyboard.rs` | Keybinding state machine, including the Super tap (no Smithay, unit tested) |
 | `src/keymap.rs` | Picks the keyboard layout: config, `XKB_DEFAULT_*`, then the system keyboard; checks that it exists |
 | `src/outputs.rs` | Where the monitors go next to each other, and keeping the pointer on them (no Smithay, unit tested) |
+| `src/output_config.rs` | Checks what display tools ask of the monitors and turns it into overrides of the config file (no GPU calls, unit tested) |
+| `src/output_layout.rs` | Applies the config file and those overrides to the monitors, on every backend |
+| `src/edid.rs` | The monitor's make, model and serial number from its EDID (unit tested) |
 | `src/state.rs` | Compositor state and focus/layout plumbing |
 | `src/window.rs` | Managed window and its configure logic |
 | `src/input.rs` | Routes input events to bindings and clients |
-| `src/handlers/` | Smithay protocol handlers (compositor, xdg-shell, layer-shell, seat, clipboard, session lock, idle, output power, virtual keyboard and pointer, ...); `wlr_foreign_toplevel.rs` lists the windows for taskbars and carries out what they ask |
+| `src/handlers/` | Smithay protocol handlers (compositor, xdg-shell, layer-shell, seat, clipboard, session lock, idle, output power, virtual keyboard and pointer, ...); `wlr_foreign_toplevel.rs` lists the windows for taskbars and carries out what they ask, and `output_management.rs` speaks to display tools such as kanshi |
 | `src/fade.rs` | The screen fading to black before the lock and back on input |
 | `src/switcher.rs` | Alt+Tab switcher: thumbnails, icons and text (fontdue, font from fontconfig) |
 | `src/overview.rs` | The Super tap overview: window previews, date, and the application and file search |

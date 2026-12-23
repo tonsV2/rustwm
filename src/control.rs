@@ -31,6 +31,7 @@ use smithay::{
         generic::Generic,
         timer::{TimeoutAction, Timer},
     },
+    utils::Transform,
 };
 use tracing::{debug, info, warn};
 
@@ -208,8 +209,14 @@ impl State {
                     width: geo.size.w,
                     height: geo.size.h,
                     scale: output.current_scale().fractional_scale(),
+                    transform: transform_name(output.current_transform()),
                 })
             })
+            .collect();
+        let heads = self.output_heads().into_iter();
+        let outputs_off = heads
+            .filter(|head| head.active.is_none())
+            .map(|head| head.name)
             .collect();
         let pointer = self
             .seat
@@ -218,6 +225,7 @@ impl State {
             .unwrap_or_default();
         TestState {
             outputs,
+            outputs_off,
             windows: self.windows.iter().map(|w| self.window_state(w)).collect(),
             focus: self.focused_window().map(|id| id.0),
             desktop: self.desktops.current().number(),
@@ -283,6 +291,8 @@ fn button_states(action: Press) -> &'static [ButtonState] {
 #[derive(Serialize)]
 struct TestState {
     outputs: Vec<OutputState>,
+    /// The monitors that are connected but turned off.
+    outputs_off: Vec<String>,
     windows: Vec<WindowState>,
     focus: Option<u64>,
     /// The current desktop's number, from 1.
@@ -309,6 +319,14 @@ struct OutputState {
     width: i32,
     height: i32,
     scale: f64,
+    transform: String,
+}
+
+/// `normal`, `90`, `flipped`, `flipped90` and so on.
+fn transform_name(transform: Transform) -> String {
+    format!("{transform:?}")
+        .trim_start_matches('_')
+        .to_lowercase()
 }
 
 /// Takes every waiting connection and watches each for its request.
