@@ -242,7 +242,9 @@ impl State {
                     .focused_window()
                     .is_some_and(|id| state.grouped_window_of(id).is_some());
                 state.bindings.locked = state.is_locked();
+                state.bindings.time = time;
                 state.bindings.overview = state.overview.open;
+                state.bindings.overview_desktops = state.overview.shows_desktops();
                 state.bindings.overview_text = state.overview.has_text();
                 state.bindings.dialog = state.end_session.is_modal();
                 state.bindings.screenshot = state.screenshot_overlay_open();
@@ -323,6 +325,7 @@ impl State {
     fn run_action(&mut self, action: Action) {
         match action {
             Action::ToggleOverview => self.toggle_overview(),
+            Action::ZoomOverview => self.zoom_overview(),
             Action::CloseOverview => self.close_overview(),
             Action::OverviewActivate => self.overview_activate(),
             Action::OverviewMove(direction) => self.overview_move(direction),
@@ -418,7 +421,7 @@ impl State {
     /// The window a window shortcut such as Super+q acts on: the focused
     /// one, or in the overview the highlighted one, since that is the window
     /// the user is looking at. None in the overview when the highlight is on
-    /// a search result.
+    /// a search result or a desktop.
     fn shortcut_window(&self) -> Option<WindowId> {
         if self.overview.open {
             self.overview.highlighted_window()

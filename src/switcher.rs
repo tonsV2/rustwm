@@ -686,13 +686,17 @@ impl State {
         };
 
         let mut elements = vec![SwitcherElement::Image(above)];
-        for (slot, entry_places) in places.iter().enumerate() {
+        for (slot, places) in places.into_iter().enumerate() {
+            let thumbnail = Thumbnail {
+                places,
+                screen: None,
+                thumb: panel.thumb_box(slot),
+            };
             elements.extend(entry_thumbnails(
                 renderer,
                 &self.space,
                 &self.windows,
-                entry_places,
-                panel.thumb_box(slot),
+                &thumbnail,
                 origin,
                 output,
             ));
@@ -702,14 +706,25 @@ impl State {
     }
 }
 
+/// What a thumbnail shows, and where.
+pub(crate) struct Thumbnail {
+    /// The windows, front to back, and where they sit; one without a place
+    /// is not drawn.
+    pub(crate) places: Vec<(WindowId, Option<Point<i32, Logical>>)>,
+    /// The screen to draw the windows on, as for a desktop. Without it a
+    /// single window fills the thumbnail and a group gets [`group_screen`].
+    pub(crate) screen: Option<Rectangle<i32, Logical>>,
+    /// The box to fit it into.
+    pub(crate) thumb: Rectangle<i32, Logical>,
+}
+
 /// The live thumbnails of an Alt+Tab entry or overview tile, front to back,
-/// fitted into `thumb`, which is in logical pixels from `origin`, for
+/// fitted into its box, which is in logical pixels from `origin`, for
 /// drawing on `output`. A single window fills its thumbnail, keeping its
 /// shape. A group's thumbnail is its screen scaled down, with each member
 /// where it sits on that screen, most recently used in front, so the group
-/// looks as it does on the screen. The screen is [`group_screen`]. `places`
-/// has the entry's windows and where they sit, from
-/// `State::thumbnail_places`; a member without a place is not drawn.
+/// looks as it does on the screen. A desktop is drawn like a group, however
+/// many windows it has.
 ///
 /// A free function rather than a `State` method because the renderer is
 /// borrowed mutably out of the backend while the space and the windows are
@@ -719,34 +734,39 @@ pub(crate) fn entry_thumbnails(
     renderer: &mut GlesRenderer,
     space: &Space<Window>,
     windows: &[ManagedWindow],
-    places: &[(WindowId, Option<Point<i32, Logical>>)],
-    thumb: Rectangle<i32, Logical>,
+    thumbnail: &Thumbnail,
     origin: Point<i32, Physical>,
     output: &Output,
 ) -> Vec<SwitcherElement> {
+    let Thumbnail {
+        places,
+        screen,
+        thumb,
+    } = thumbnail;
     let scale = output.current_scale().fractional_scale();
     let find = |id: WindowId| windows.iter().find(|w| w.id == id);
     let mut elements = Vec::new();
     // Where the windows go, how much they shrink, and for a group where
     // its screen is, which the members' positions are measured from.
-    let (area, factor, screen_loc) = match places {
-        [(id, _)] => {
+    let (area, factor, screen_loc) = match places.as_slice() {
+        [(id, _)] if screen.is_none() => {
             let Some(window) = find(*id) else {
                 return elements;
             };
             // The window's own area, without client-side shadows.
             let size = window.window.geometry().size;
-            let Some(area) = fit(thumb, size) else {
+            let Some(area) = fit(*thumb, size) else {
                 return elements;
             };
             (area, area.size.w / size.w as f64, None)
         }
         _ => {
             let members: Vec<WindowId> = places.iter().map(|&(id, _)| id).collect();
-            let Some(screen) = group_screen(space, windows, &members, output) else {
+            let screen = screen.or_else(|| group_screen(space, windows, &members, output));
+            let Some(screen) = screen else {
                 return elements;
             };
-            let Some((area, factor)) = screen_placement(thumb, screen.size) else {
+            let Some((area, factor)) = screen_placement(*thumb, screen.size) else {
                 return elements;
             };
             (area, factor, Some(screen.loc))

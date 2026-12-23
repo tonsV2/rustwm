@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 
+use smithay::utils::{Logical, Point};
 use tracing::info;
 
 use crate::{
@@ -114,6 +115,23 @@ impl Desktops {
 
     pub fn is_current(&self, id: WindowId) -> bool {
         self.of(id) == Some(self.current)
+    }
+
+    fn shows(&self, desktop: Desktop, id: WindowId) -> bool {
+        self.is_pinned(id) || self.place(id) == Some(Place::On(desktop))
+    }
+
+    /// The desktops to choose from: the ones with windows of their own, the
+    /// current one, and the first other one without, for starting afresh.
+    /// Pinned windows are everywhere, so they do not count.
+    pub fn choices(&self) -> Vec<Desktop> {
+        let used = |desktop: Desktop| {
+            desktop == self.current || self.windows.values().any(|&p| p == Place::On(desktop))
+        };
+        let all = (0..COUNT).map(Desktop);
+        let empty = all.clone().find(|&desktop| !used(desktop));
+        all.filter(|&desktop| used(desktop) || Some(desktop) == empty)
+            .collect()
     }
 
     /// Puts a newly mapped window at `place`, out of any focus history it
@@ -291,21 +309,10 @@ impl State {
         }
         let stack = self.desktops.switch(desktop, shown, &mut self.focus);
         self.mark_elsewhere();
-        // The stack only gives the order: a desktop left while no output was
-        // there to show it left an empty one, so its windows go in behind.
-        let mut order: Vec<WindowId> = self
-            .windows
-            .iter()
-            .filter(|w| w.on_screen() && !stack.contains(&w.id))
-            .map(|w| w.id)
-            .collect();
-        order.extend(stack);
         // A pinned window is still in the space, where placing it again only
         // brings it to the front, so the order comes out right.
-        for id in order {
-            if self.window(id).is_some_and(|w| w.on_screen()) {
-                self.place_window(id);
-            }
+        for id in self.shown_on(desktop, &stack) {
+            self.place_window(id);
         }
         info!(desktop = desktop.number(), "desktop switched");
 
@@ -317,6 +324,47 @@ impl State {
             self.sync_focus();
             self.refresh_pointer_focus();
         }
+    }
+
+    /// The windows `desktop` shows, back to front, given its `stack`. That
+    /// only gives the order: a desktop left while no output was there to show
+    /// it left an empty one, so windows missing from it go in behind.
+    fn shown_on(&self, desktop: Desktop, stack: &[WindowId]) -> Vec<WindowId> {
+        let mut order: Vec<WindowId> = self
+            .windows
+            .iter()
+            .map(|w| w.id)
+            .filter(|id| !stack.contains(id))
+            .collect();
+        order.extend(stack);
+        order.retain(|&id| {
+            self.desktops.shows(desktop, id)
+                && self.window(id).is_some_and(|w| w.mapped && !w.minimized)
+        });
+        order
+    }
+
+    /// The windows to picture `desktop` with, front to back, and where each
+    /// sits, also while it is not the current one: the ones it shows, or its
+    /// minimized ones, where they would sit, when it shows none.
+    pub fn desktop_places(&self, desktop: Desktop) -> Vec<(WindowId, Option<Point<i32, Logical>>)> {
+        let parked = &self.desktops.parked[desktop.0];
+        let (mut stack, focus) = if desktop == self.desktops.current() {
+            (self.stacking_order(), &self.focus)
+        } else {
+            (self.shown_on(desktop, &parked.stack), &parked.focus)
+        };
+        if stack.is_empty() {
+            let minimized = |id: &WindowId| self.window(*id).is_some_and(|w| w.minimized);
+            stack = focus.order().iter().copied().filter(minimized).collect();
+            stack.reverse();
+        }
+        let place = |id: WindowId| {
+            self.window(id)
+                .and_then(|w| self.space.element_location(&w.window))
+                .or_else(|| self.resting_location(id))
+        };
+        stack.into_iter().rev().map(|id| (id, place(id))).collect()
     }
 
     /// Moves window `id`, on the current desktop, to `desktop` without
@@ -524,6 +572,36 @@ mod tests {
             desktops.open(id, Place::On(desktops.current()), focus);
             desktops.promote(id, focus);
         }
+    }
+
+    #[test]
+    fn the_choices_are_the_used_desktops_and_one_empty_one() {
+        let choices = |desktops: &Desktops| -> Vec<usize> {
+            desktops
+                .choices()
+                .into_iter()
+                .map(Desktop::number)
+                .collect()
+        };
+        let mut focus = FocusHistory::default();
+        let mut desktops = Desktops::default();
+        assert_eq!(choices(&desktops), [1, 2]);
+
+        desktops.open(WindowId(1), Place::Pinned, &mut focus);
+        assert_eq!(choices(&desktops), [1, 2]);
+
+        desktops.open(WindowId(2), Place::On(desktop(2)), &mut focus);
+        desktops.open(WindowId(3), Place::On(desktop(5)), &mut focus);
+        assert_eq!(choices(&desktops), [1, 2, 3, 5]);
+
+        desktops.switch(desktop(7), Vec::new(), &mut focus);
+        assert_eq!(choices(&desktops), [1, 2, 5, 7]);
+
+        for number in 1..=9 {
+            let id = WindowId(10 + u64::from(number));
+            desktops.open(id, Place::On(desktop(number)), &mut focus);
+        }
+        assert_eq!(choices(&desktops), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
     }
 
     #[test]
