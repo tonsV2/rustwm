@@ -55,12 +55,19 @@ const NOTIFY_NOT_TAKEN: &str = r#"notify-send --app-name=rustwm "Screenshot not 
 
 const NOTIFY_NOT_SAVED: &str = r#"notify-send --app-name=rustwm "Screenshot not saved" "It is only in the clipboard; the log says why.""#;
 
-/// A drawn picture: opaque rows of red, green, blue and alpha bytes, top row
-/// first.
+/// A drawn picture: rows of red, green, blue and alpha bytes, top row first.
+/// Colours are premultiplied with the alpha.
 pub struct Image {
     pub width: u32,
     pub height: u32,
     pub pixels: Vec<u8>,
+}
+
+/// The pointer, apart from the screen under it.
+pub struct PointerImage {
+    pub image: Image,
+    /// Its top left corner on the output, in physical pixels.
+    pub at: (i32, i32),
 }
 
 impl Image {
@@ -78,6 +85,24 @@ impl Image {
         let (pixels, _) = self.pixels.as_chunks_mut::<4>();
         for [_, _, _, alpha] in pixels {
             *alpha = u8::MAX;
+        }
+    }
+
+    /// Draws `image` over this picture with its top left corner at `x`, `y`,
+    /// which may lie outside it.
+    fn draw_over(&mut self, image: &Image, (x, y): (i32, i32)) {
+        for (i, source) in image.pixels.as_chunks::<4>().0.iter().enumerate() {
+            let x = x + (i as u32 % image.width) as i32;
+            let y = y + (i as u32 / image.width) as i32;
+            if x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 {
+                continue;
+            }
+            let first = (y as usize * self.width as usize + x as usize) * 4;
+            let under = u16::from(u8::MAX - source[3]);
+            for (byte, &over) in self.pixels[first..first + 4].iter_mut().zip(source) {
+                let shown = (u16::from(*byte) * under + 127) / 255;
+                *byte = over.saturating_add(shown as u8);
+            }
         }
     }
 
@@ -296,6 +321,32 @@ mod tests {
         assert_eq!((cropped.width, cropped.height), (2, 2));
         let expected: Vec<u8> = [5, 6, 9, 10].into_iter().flat_map(|i| [i; 4]).collect();
         assert_eq!(cropped.pixels, expected);
+    }
+
+    #[test]
+    fn the_pointer_is_blended_in_where_it_is_inside() {
+        let white = || Image {
+            width: 3,
+            height: 2,
+            pixels: vec![255; 3 * 2 * 4],
+        };
+        // Opaque red, half transparent black, and nothing twice.
+        let pointer = Image {
+            width: 2,
+            height: 2,
+            pixels: [[255, 0, 0, 255], [0, 0, 0, 128], [0; 4], [0; 4]].concat(),
+        };
+        let drawn = |at| {
+            let mut image = white();
+            image.draw_over(&pointer, at);
+            image.pixels.as_chunks::<4>().0.to_vec()
+        };
+        let (red, grey, white) = ([255, 0, 0, 255], [127, 127, 127, 255], [255; 4]);
+        assert_eq!(drawn((1, 0)), [white, red, grey, white, white, white]);
+        assert_eq!(drawn((-1, 1)), [white, white, white, grey, white, white]);
+        assert_eq!(drawn((2, 1)), [white, white, white, white, white, red]);
+        assert_eq!(drawn((0, -1)), [white; 6]);
+        assert_eq!(drawn((5, 5)), [white; 6]);
     }
 
     #[test]

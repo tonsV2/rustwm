@@ -105,6 +105,8 @@ pub struct Machine {
     /// Topmost first.
     windows: Vec<(WindowId, Rect)>,
     mode: Mode,
+    /// The last mode the user picked or took a picture in.
+    last_mode: Mode,
     /// Whether the picture includes the pointer.
     with_pointer: bool,
     pointer: (f64, f64),
@@ -126,11 +128,17 @@ impl Machine {
             screens,
             windows,
             mode: remembered.mode,
+            last_mode: remembered.mode,
             with_pointer: remembered.with_pointer,
             pointer,
             selection,
             drag: None,
         }
+    }
+
+    /// Area mode for this time only, unless a picture is taken in it.
+    pub fn start_in_area(&mut self) {
+        self.mode = Mode::Area;
     }
 
     pub fn mode(&self) -> Mode {
@@ -156,7 +164,7 @@ impl Machine {
             }
         });
         Remembered {
-            mode: self.mode,
+            mode: self.last_mode,
             with_pointer: self.with_pointer,
             area,
         }
@@ -193,6 +201,7 @@ impl Machine {
     }
 
     pub fn select_mode(&mut self, mode: Mode) -> Step {
+        self.last_mode = mode;
         if mode == self.mode {
             return Step::Nothing;
         }
@@ -293,8 +302,12 @@ impl Machine {
         step
     }
 
-    pub fn confirm(&self) -> Step {
-        self.target().map_or(Step::Nothing, Step::Capture)
+    pub fn confirm(&mut self) -> Step {
+        let Some(target) = self.target() else {
+            return Step::Nothing;
+        };
+        self.last_mode = self.mode;
+        Step::Capture(target)
     }
 
     pub fn cancel(&self) -> Step {
@@ -565,7 +578,7 @@ mod tests {
     #[test]
     fn confirm_captures_the_selection_if_there_is_one() {
         assert_eq!(machine().confirm(), Step::Nothing);
-        let machine = square();
+        let mut machine = square();
         assert_eq!(
             machine.confirm(),
             Step::Capture(Target::Area(Selection {
@@ -651,6 +664,43 @@ mod tests {
         assert_eq!(machine.highlight(), None);
         machine.select_mode(Mode::Area);
         assert_eq!(machine.highlight(), Some(Rect::new(300, 300, 200, 200)));
+    }
+
+    #[test]
+    fn starting_in_area_mode_is_remembered_once_it_is_used() {
+        let mut machine = square();
+        machine.select_mode(Mode::Screen);
+        let remembered = machine.remembered();
+        let next_mode = |change: fn(&mut Machine)| {
+            let mut machine = opened(&remembered);
+            machine.start_in_area();
+            assert_eq!(machine.mode(), Mode::Area);
+            change(&mut machine);
+            opened(&machine.remembered()).mode()
+        };
+        assert_eq!(next_mode(|_| {}), Mode::Screen);
+        assert_eq!(
+            next_mode(|m| drag(m, (10.0, 10.0), (50.0, 50.0))),
+            Mode::Screen
+        );
+        assert_eq!(
+            next_mode(|m| {
+                m.confirm();
+            }),
+            Mode::Area
+        );
+        assert_eq!(
+            next_mode(|m| {
+                m.select_mode(Mode::Area);
+            }),
+            Mode::Area
+        );
+        assert_eq!(
+            next_mode(|m| {
+                m.select_mode(Mode::Window);
+            }),
+            Mode::Window
+        );
     }
 
     #[test]

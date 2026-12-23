@@ -27,7 +27,7 @@ use smithay::{
 use tracing::{info, warn};
 
 use super::{
-    Image,
+    Image, PointerImage,
     draw::{self, Bar, Button, Outline, View},
     machine::{Machine, Mode, Screen, Selection, Step, Target},
 };
@@ -36,7 +36,7 @@ use crate::{
     focus::WindowId,
     layout::Rect,
     overview::BTN_LEFT,
-    state::{Backend, State},
+    state::State,
     switcher::{SwitcherElement, image_src, load_font},
 };
 
@@ -51,13 +51,14 @@ struct Frame {
     /// The output's place in logical coordinates.
     area: Rect,
     scale: f64,
-    picture: Picture,
-    /// The same with the pointer; `None` where captures never have it.
-    with_pointer: Option<Picture>,
+    image: Image,
+    texture: TextureBuffer<GlesTexture>,
+    /// `None` when it was not on this output.
+    pointer: Option<Pointer>,
 }
 
-struct Picture {
-    image: Image,
+struct Pointer {
+    picture: PointerImage,
     texture: TextureBuffer<GlesTexture>,
 }
 
@@ -94,29 +95,42 @@ pub struct OverlayState {
 
 impl Frame {
     fn size(&self) -> (i32, i32) {
-        let image = &self.picture.image;
-        (image.width as i32, image.height as i32)
+        (self.image.width as i32, self.image.height as i32)
     }
 
-    fn picture(&self, with_pointer: bool) -> &Picture {
-        self.with_pointer
-            .as_ref()
-            .filter(|_| with_pointer)
-            .unwrap_or(&self.picture)
+    /// The part of the picture in `rect`, in logical coordinates.
+    fn crop(&self, rect: Rect, with_pointer: bool) -> Image {
+        let rect = self.to_physical(rect);
+        let mut image = self.image.crop(rect);
+        if let Some(Pointer { picture, .. }) = self.pointer.as_ref().filter(|_| with_pointer) {
+            let (x, y) = picture.at;
+            image.draw_over(&picture.image, (x - rect.x, y - rect.y));
+        }
+        image
+    }
+
+    /// The pointer if wanted, and the picture behind it.
+    fn elements(&self, with_pointer: bool) -> impl Iterator<Item = SwitcherElement> {
+        let pointer = self.pointer.as_ref().filter(|_| with_pointer);
+        pointer
+            .map(|pointer| self.element(&pointer.texture, pointer.picture.at))
+            .into_iter()
+            .chain([self.element(&self.texture, (0, 0))])
     }
 
     fn to_physical(&self, rect: Rect) -> Rect {
         draw::to_physical(rect, self.area, self.scale, self.size())
     }
 
-    /// The picture, pixel for pixel. An element's size is in whole logical
+    /// A texture at `at` in physical pixels, pixel for pixel. An element's size is in whole logical
     /// pixels, which are not always whole physical ones at a fractional scale,
-    /// so the picture is given its size in physical pixels as if they were
+    /// so the texture is given its size in physical pixels as if they were
     /// logical, and scaled back down.
-    fn element(&self, with_pointer: bool) -> SwitcherElement {
+    fn element(&self, texture: &TextureBuffer<GlesTexture>, at: (i32, i32)) -> SwitcherElement {
+        let at = Point::<i32, Physical>::from(at);
         let picture = TextureRenderElement::from_texture_buffer(
-            Point::<f64, Physical>::default(),
-            &self.picture(with_pointer).texture,
+            at.to_f64(),
+            texture,
             None,
             None,
             None,
@@ -124,7 +138,7 @@ impl Frame {
         );
         SwitcherElement::Frozen(RescaleRenderElement::from_element(
             picture,
-            Point::default(),
+            at,
             1.0 / self.scale,
         ))
     }
@@ -230,7 +244,7 @@ impl State {
             (pointer.x, pointer.y),
         );
         if area {
-            machine.select_mode(Mode::Area);
+            machine.start_in_area();
         }
         self.screenshots.overlay = Some(Overlay {
             frames,
@@ -270,7 +284,6 @@ impl State {
     fn freeze_outputs(&mut self) -> anyhow::Result<Vec<Frame>> {
         let outputs: Vec<Output> = self.space.outputs().cloned().collect();
         let mut frames = Vec::new();
-        let draws_pointer = matches!(self.backend, Backend::Udev(_));
         for output in outputs {
             let (Some(geometry), Some(region)) = (
                 self.space.output_geometry(&output),
@@ -278,10 +291,20 @@ impl State {
             ) else {
                 continue;
             };
-            let picture = self.freeze(&output, region, false)?;
-            let with_pointer = draws_pointer
-                .then(|| self.freeze(&output, region, true))
-                .transpose()?;
+            let subject = Subject::Region {
+                output: &output,
+                region,
+            };
+            let mut image = self.capture_image(subject, false)?;
+            image.make_opaque();
+            let texture = self.upload(&image, true)?;
+            let pointer = match self.capture_pointer(&output)? {
+                Some(picture) => Some(Pointer {
+                    texture: self.upload(&picture.image, false)?,
+                    picture,
+                }),
+                None => None,
+            };
             frames.push(Frame {
                 area: Rect::new(
                     geometry.loc.x,
@@ -291,23 +314,21 @@ impl State {
                 ),
                 scale: output.current_scale().fractional_scale(),
                 output,
-                picture,
-                with_pointer,
+                image,
+                texture,
+                pointer,
             });
         }
         Ok(frames)
     }
 
-    fn freeze(
+    fn upload(
         &mut self,
-        output: &Output,
-        region: Rectangle<i32, Physical>,
-        with_pointer: bool,
-    ) -> anyhow::Result<Picture> {
-        let mut image = self.capture_image(Subject::Region { output, region }, with_pointer)?;
-        image.make_opaque();
-        let size = region.size.to_logical(1).to_buffer(1, Transform::Normal);
-        let texture = TextureBuffer::from_memory(
+        image: &Image,
+        opaque: bool,
+    ) -> anyhow::Result<TextureBuffer<GlesTexture>> {
+        let size = (image.width as i32, image.height as i32).into();
+        TextureBuffer::from_memory(
             self.backend.renderer(),
             &image.pixels,
             // Red, green, blue, alpha in memory.
@@ -316,10 +337,9 @@ impl State {
             false,
             1,
             Transform::Normal,
-            Some(vec![Rectangle::from_size(size)]),
+            opaque.then(|| vec![Rectangle::from_size(size)]),
         )
-        .context("cannot keep the frozen screen")?;
-        Ok(Picture { image, texture })
+        .context("cannot keep the frozen screen")
     }
 
     /// Closes the overlay without a picture: the user cancelled it, or the
@@ -410,8 +430,7 @@ impl State {
             Target::Screen(screen) => (&overlay.frames[screen], overlay.frames[screen].area),
             Target::Window(id) => return self.screenshot_window(id, with_pointer),
         };
-        let image = &frame.picture(with_pointer).image;
-        self.save_screenshot(image.crop(frame.to_physical(rect)));
+        self.save_screenshot(frame.crop(rect, with_pointer));
     }
 
     /// The overlay on `output`, front to back: the bar, the highlight's
@@ -426,7 +445,7 @@ impl State {
             return elements;
         };
         elements.extend(overlay.shape_elements(index));
-        elements.push(overlay.frames[index].element(overlay.machine.with_pointer()));
+        elements.extend(overlay.frames[index].elements(overlay.machine.with_pointer()));
         elements
     }
 

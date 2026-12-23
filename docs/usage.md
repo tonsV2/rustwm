@@ -159,7 +159,7 @@ Any app connected to rustwm can do this, except Flatpak apps (see below).
 - **Screen**: click a screen to save it whole. With more than one, the others are dimmed.
 - **Window**: click a window to save it as `Alt+Print` does. The one under the pointer is not dimmed and has a border. It is drawn as it is when you click, not as it was when the screen froze.
 
-`Enter`, `Space` and Capture also take the screen or window under the pointer, and `Escape` or a right-click cancels. The Pointer switch includes the pointer, where it was when the screen froze or, for a window, where you clicked. `Print` opens the overlay in the mode you last used and `Super+Shift+s` always in Area; the mode, the area and the switch are kept until rustwm exits. Locking the screen, switching to another console and changing the monitor or its scale cancel too.
+`Enter`, `Space` and Capture also take the screen or window under the pointer, and `Escape` or a right-click cancels. The Pointer switch includes the pointer, where it was when the screen froze or, for a window, where you clicked. `Print` opens the overlay in the mode you last picked or saved a picture in and `Super+Shift+s` always in Area; the mode, the area and the switch are kept until rustwm exits. Locking the screen, switching to another console and changing the monitor or its scale cancel too.
 
 `Shift+Print` saves the screen the pointer is on and `Alt+Print` the focused window, or the highlighted one in the overview, at its own size and without the windows covering it. Both do it at once and without the pointer.
 
