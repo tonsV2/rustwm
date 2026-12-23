@@ -490,8 +490,29 @@ impl Config {
         if let Some(problem) = config.night_light.problem() {
             return Err(serde::de::Error::custom(problem));
         }
+        if let Some(key) = non_finite(&toml::from_str(text)?, "") {
+            return Err(serde::de::Error::custom(format!(
+                "{key} must be a number, not nan or inf"
+            )));
+        }
         Ok(config)
     }
+}
+
+/// The dotted key of the first `nan` or `inf` under `table`.
+fn non_finite(table: &toml::Table, prefix: &str) -> Option<String> {
+    table.iter().find_map(|(name, value)| {
+        let key = if prefix.is_empty() {
+            name.clone()
+        } else {
+            format!("{prefix}.{name}")
+        };
+        match value {
+            toml::Value::Float(float) if !float.is_finite() => Some(key),
+            toml::Value::Table(child) => non_finite(child, &key),
+            _ => None,
+        }
+    })
 }
 
 pub fn path() -> Option<PathBuf> {

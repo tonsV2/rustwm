@@ -82,20 +82,122 @@ pub fn set(text: &str, key: &str, value: &str) -> Result<String, String> {
             first_line(&err.to_string())
         )
     })?;
-    let mut document = parse_document(text)?;
-    let path = with_section_alias(&document, path);
-    set_in(document.as_table_mut(), &path, value, false)?;
-    validate(document)
+    keeping_line_endings(text, |text| {
+        let mut document = parse_document(text)?;
+        let path = with_section_alias(&document, path);
+        set_in(document.as_table_mut(), &path, value, false)?;
+        validate(document)
+    })
 }
 
 /// `text` without `key`, so the setting goes back to its default. A table
-/// left empty is removed too, unless it holds a comment.
+/// left empty is removed too, unless it holds a comment, or, for a
+/// `[table]`, comment lines follow its header, which describe it.
 pub fn unset(text: &str, key: &str) -> Result<String, String> {
     let path = key_path(key)?;
-    let mut document = parse_document(text)?;
-    let path = with_section_alias(&document, path);
-    remove_in(document.as_table_mut(), &path, false)?;
-    validate(document)
+    keeping_line_endings(text, |text| {
+        let mut document = parse_document(text)?;
+        let path = with_section_alias(&document, path);
+        remove_in(document.as_table_mut(), &path, false)?;
+        drop_bare_sections(&mut document, &path);
+        validate(document)
+    })
+}
+
+/// Removes the `[table]`s on `path` that are empty, with no comment of their
+/// own and none on the lines after their header. Those lines belong, to
+/// `toml_edit`, to whatever comes next, so removing the header would leave
+/// them under the table before it.
+fn drop_bare_sections(document: &mut DocumentMut, path: &[String]) {
+    for end in (1..path.len()).rev() {
+        let Some(Item::Table(table)) = item_at(document.as_table(), &path[..end]) else {
+            continue;
+        };
+        if table.is_dotted() || table.is_implicit() || !table.is_empty() {
+            continue;
+        }
+        let decor = table.decor();
+        if raw_text(decor.prefix()).contains('#') || raw_text(decor.suffix()).contains('#') {
+            continue;
+        }
+        let Some(position) = table.position() else {
+            continue;
+        };
+        if comment_follows(document, position) {
+            continue;
+        }
+        let (name, parent) = path[..end].split_last().expect("end is at least 1");
+        if let Some(parent) = item_at_mut(document.as_table_mut(), parent) {
+            parent.remove(name);
+        }
+    }
+}
+
+fn item_at<'a>(table: &'a Table, path: &[String]) -> Option<&'a Item> {
+    let (name, rest) = path.split_first()?;
+    let item = table.get(name)?;
+    if rest.is_empty() {
+        return Some(item);
+    }
+    item_at(item.as_table()?, rest)
+}
+
+fn item_at_mut<'a>(table: &'a mut Table, path: &[String]) -> Option<&'a mut Table> {
+    match path.split_first() {
+        None => Some(table),
+        Some((name, rest)) => item_at_mut(table.get_mut(name)?.as_table_mut()?, rest),
+    }
+}
+
+/// Whether the lines after the header of the table at `position`, up to the
+/// next header or the end of the file, hold a comment.
+fn comment_follows(document: &DocumentMut, position: isize) -> bool {
+    let mut next: Option<(isize, bool)> = None;
+    visit_headers(document.as_table(), &mut |table| {
+        if let Some(at) = table.position()
+            && at > position
+            && next.is_none_or(|(soonest, _)| at < soonest)
+        {
+            next = Some((at, raw_text(table.decor().prefix()).contains('#')));
+        }
+    });
+    match next {
+        Some((_, commented)) => commented,
+        None => raw_text(Some(document.trailing())).contains('#'),
+    }
+}
+
+fn visit_headers(table: &Table, visit: &mut impl FnMut(&Table)) {
+    for (_, item) in table.iter() {
+        match item {
+            Item::Table(child) => {
+                visit(child);
+                visit_headers(child, visit);
+            }
+            Item::ArrayOfTables(array) => {
+                for child in array.iter() {
+                    visit(child);
+                    visit_headers(child, visit);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Runs `edit` on `text` with `\n` line endings and gives the result the
+/// file's `\r\n` back when it had them, as `toml_edit` writes new lines with
+/// `\n` alone.
+fn keeping_line_endings(
+    text: &str,
+    edit: impl FnOnce(&str) -> Result<String, String>,
+) -> Result<String, String> {
+    let crlf = text.find('\n').is_some_and(|i| text[..i].ends_with('\r'));
+    if !crlf {
+        return edit(text);
+    }
+    let edited = edit(&text.replace("\r\n", "\n"))?;
+    Ok(edited.replace('\n', "\r\n"))
 }
 
 /// Where `config.toml` is, from `XDG_CONFIG_HOME` or `HOME`.
@@ -425,7 +527,9 @@ fn raw_text(raw: Option<&RawString>) -> &str {
 
 fn is_empty_without_comments(item: &Item) -> bool {
     let (empty, decor) = match item {
-        Item::Table(table) => (table.is_empty(), table.decor()),
+        Item::Table(table) if table.is_dotted() || table.is_implicit() => {
+            (table.is_empty(), table.decor())
+        }
         Item::Value(Value::InlineTable(table)) => (table.is_empty(), table.decor()),
         _ => return false,
     };
@@ -480,6 +584,30 @@ tap_to_click = true
         assert_eq!(
             again,
             text.replacen("[output]\n", "[output]\nscale = 1.25\n", 1)
+        );
+    }
+
+    #[test]
+    fn sample_config_keeps_a_section_whose_only_key_is_set_then_unset() {
+        let sample = include_str!("../resources/config.toml");
+        let set = set(sample, "screenshot.directory", "\"~/Shots\"").unwrap();
+        assert_eq!(unset(&set, "screenshot.directory").unwrap(), sample);
+    }
+
+    #[test]
+    fn set_and_unset_keep_crlf_line_endings() {
+        let file = COMMENTED.replace('\n', "\r\n");
+        let text = set(&file, "keyboard.layout", "\"us\"").unwrap();
+        assert_eq!(
+            text,
+            format!("{COMMENTED}\n[keyboard]\nlayout = \"us\"\n").replace('\n', "\r\n")
+        );
+        let text = unset(&file, "input.tap_to_click").unwrap();
+        assert_eq!(
+            text,
+            COMMENTED
+                .replace("tap_to_click = true\n", "")
+                .replace('\n', "\r\n")
         );
     }
 
@@ -555,6 +683,9 @@ tap_to_click = true
             ("input", "true"),
             ("input..natural_scroll", "true"),
             ("output.scale.x", "1"),
+            ("output.scale", "nan"),
+            ("input.pointer_speed", "-inf"),
+            ("night_light.latitude", "inf"),
         ] {
             assert!(set(COMMENTED, key, value).is_err(), "{key} = {value}");
         }
@@ -597,6 +728,12 @@ tap_to_click = true
         )
         .unwrap();
         assert_eq!(text, "\n[lock]\nfade_ms = 0\n");
+        let text = unset(
+            "[osd]\nenabled = false\n# Fading.\n\n[lock]\nfade_ms = 0\n",
+            "osd.enabled",
+        )
+        .unwrap();
+        assert_eq!(text, "[osd]\n# Fading.\n\n[lock]\nfade_ms = 0\n");
         let text = unset(
             "input = { natural_scroll = true }\n",
             "input.natural_scroll",
