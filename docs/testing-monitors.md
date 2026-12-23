@@ -1,49 +1,72 @@
 # Testing monitors
 
-A checklist for trying the hardware backend with several monitors from a free text console, while your own session waits on its console. Save your work first: both use the same graphics driver.
+One sitting to try rustwm on your real monitors, in a text console next to your normal desktop. The rustwm you have installed is not touched. Save your work first: both use the same graphics driver.
+
+## Prepare, on your normal desktop
+
+1. Run `echo $XDG_VTNR` and remember the number. Below it is 2; if yours differs, use it wherever this page says `Ctrl+Alt+F2`.
+2. Install the two display tools: `sudo dnf install wlr-randr kanshi`.
+3. In your rustwm checkout, make a separate folder with this version and build it. Put your own keyboard layout in place of `dk`; you need it to type your password at the lock screen.
+
+   ```sh
+   git fetch origin
+   git worktree add ../rustwm-try origin/try/monitors
+   cd ../rustwm-try
+   cargo build --release
+   mkdir -p logs/config/rustwm
+   printf '[keyboard]\nlayout = "dk"\n' > logs/config/rustwm/config.toml
+   ```
 
 ## Start
 
-1. In your session, note its console number with `echo $XDG_VTNR`; below it is 2. In a checkout of the branch to test, not the one your session runs from, run `cargo build --release` and `mkdir -p logs/config`.
-2. Press `Ctrl+Alt+F3`, log in and `cd` to that checkout.
-3. Run this. It stops by itself after 5 minutes, and uses default settings, so nothing from your own `[autostart]` runs twice:
+Press `Ctrl+Alt+F3`, log in, `cd` to the `rustwm-try` folder and run:
 
-   ```sh
-   XDG_CONFIG_HOME=$PWD/logs/config timeout -k 10 5m ./start.sh
-   ```
+```sh
+PATH=$PWD/target/release:$PWD/resources:$PATH XDG_CONFIG_HOME=$PWD/logs/config timeout -k 10 5m ./start.sh
+```
 
-## Leave
+It ends by itself after 5 minutes. Run the same line again to go on with the next step. Once the first steps work, you can write `30m` instead of `5m`.
 
-- `Ctrl+Alt+Backspace` quits, and `Ctrl+Alt+F2` goes back to your session.
-- If the screen stays black, press `Ctrl+Alt+Backspace`, wait a few seconds, then `Ctrl+Alt+F2`.
-- If the keys do nothing, wait for the 5 minutes to pass, then press `Ctrl+Alt+F2`. Do not use `pkill rustwm`: it would end your session too.
+## Get back
 
-## Look at
+- `Ctrl+Alt+Backspace` ends it, and `Ctrl+Alt+F2` shows your normal desktop.
+- If the screen stays black, press `Ctrl+Alt+Backspace`, wait a few seconds, then press `Ctrl+Alt+F2`.
+- If the keys do nothing, wait until the 5 minutes are over, then press `Ctrl+Alt+F2`. Do not use `pkill rustwm`: it would end your normal desktop too.
+- If everything stands still, wait 10 seconds. That can happen once when a monitor has stopped working.
 
-With one monitor first, then with all of them:
+## Steps
 
-- [ ] Every monitor lights up, at its own resolution and a readable scale.
-- [ ] The pointer crosses between them and looks right on each. `Super+Return` opens a terminal on the one with the pointer.
-- [ ] Unplug a monitor: the other goes on without a pause and gets its windows. Plug it in again: it lights up, empty.
-- [ ] `Super+n` tints and untints all of them.
-- [ ] `wlopm --off '*'` in a terminal turns all off, and moving the mouse turns them on again.
-- [ ] `Super+l`: no window is visible on any of them, and your password unlocks.
-- [ ] `Ctrl+Alt+F2` and back with `Ctrl+Alt+F3`: all show the picture again. Once more, plugging or unplugging one while you are away.
-- [ ] Close and open the lid, if that turns the laptop's panel off.
-- [ ] With more monitors than the GPU can drive, or one at a very high resolution, the others keep working.
+`Super+Return` opens a terminal for the commands. Replace `DP-1` with the name `wlr-randr` shows for your monitor.
 
-With `wlr-randr` and `kanshi` installed, in a terminal:
+1. **Start with one monitor, then again with all of them.** Each one lights up, sharp and with text of a readable size.
+2. **Move the pointer across all monitors and press `Super+Return` on each.** The pointer passes from one to the next, and the terminal opens where the pointer is.
+3. **Unplug a monitor with a window on it, then plug it in again.** The other monitor keeps working and gets the window. The one you plug in lights up again, empty.
+4. **Press `Super+l`, then type your password.** No monitor shows any window while locked, and the password brings everything back.
+5. **Press `Ctrl+Alt+F2`, then `Ctrl+Alt+F3`. Do it again and unplug or plug in a monitor while you are away.** All connected monitors show the picture again.
+6. **Press `Super+Shift+Right` and `Super+Shift+Left` with a window in use.** It moves to the monitor on that side and still fills the same part of the screen. At the last monitor nothing happens.
+7. **Tap `Super` twice quickly, on each monitor.** The desktops show as small pictures on the monitor with the pointer. Return or a click goes to one, `Escape` closes.
+8. **Run `wlr-randr`.** It lists every monitor with its maker, model and resolutions.
+9. **Run `wlr-randr --output DP-1 --mode 1920x1080`, with a resolution from the list, then `wlr-randr --output DP-1 --preferred`.** The picture changes and fills the monitor, and the other monitor keeps its picture.
+10. **Run `wlr-randr --output DP-1 --scale 1.5`, then the same with `--transform 90`, then `--transform normal`.** Everything gets bigger and stays sharp, then turns on its side and back. The pointer follows your hand.
+11. **Run `rustwm-settings`, turn off "Automatic scale", change "Scale" and wait 15 seconds.** Only the monitor with that window changes size, and the old size comes back by itself. The other monitor keeps its size.
+12. **Run `wlr-randr --output DP-1 --off`, then the same with `--on`.** The monitor goes dark and its windows move to the other one, then it lights up again. Turn it off once more and unplug the other monitor: it comes on by itself.
+13. **On a laptop, try `kanshi`.** Put this in `logs/config/kanshi/config`, with your own names, run `kanshi`, and unplug and plug in the monitor. Plugged in, only the big monitor is on; unplugged, the laptop's own screen comes back.
 
-- [ ] `wlr-randr` names each monitor's make and model, and lists its modes.
-- [ ] `wlr-randr --output DP-1 --mode 1920x1080`, with a listed mode and your own connector's name: the picture fills the monitor, and the other one keeps its picture. Then back to the preferred mode.
-- [ ] `--scale 1.5` stays sharp, and `--transform 90` turns the picture, with the pointer moving the right way.
-- [ ] `--off` turns one off and moves its windows to the other; `--on` brings it back. Turning off the last one is refused.
-- [ ] With one turned off, unplug the other: the first comes on again.
-- [ ] `kanshi` with a docked and an undocked profile: each is applied when you plug in or unplug the monitor.
-- [ ] After a mode change, `Super+l`, `wlopm --off '*'` and switching consoles still work.
+    ```
+    profile docked {
+        output eDP-1 disable
+        output DP-1 enable
+    }
+    profile laptop {
+        output eDP-1 enable
+    }
+    ```
 
-If a monitor stops showing new frames, everything can stand still once, for about 10 seconds, when the session locks, that monitor is turned off or on, or it is unplugged. That is expected with a monitor that is already broken; wait it out.
+14. **Run `wlopm --off '*'`, wait a few seconds and move the mouse.** All monitors go dark, then come on again.
+15. **Press `Super+n` twice.** All monitors change colour, warmer or back to normal, and then change back.
 
-## Send
+## If something goes wrong
 
-`logs/rustwm.log` from that checkout, copied before the next start (which keeps only one older log, `logs/rustwm.log.old`), with which step went wrong and at what time. If a monitor froze or stayed black, add the kernel's messages: `journalctl -k -b > logs/kernel.log`. Useful lines are `output added`, `failed to set up monitor`, `no free display controller`, `monitor shows no frames` and `stuck monitor turned off`.
+Note the step and the time, and copy `logs/rustwm.log` before you start again, because only one older log is kept. If a monitor froze or stayed black, also run `journalctl -k -b > logs/kernel.log`.
+
+When you are done, remove the folder from your rustwm checkout with `git worktree remove --force ../rustwm-try`.

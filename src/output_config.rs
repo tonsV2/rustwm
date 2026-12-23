@@ -8,7 +8,7 @@ use std::{collections::BTreeMap, fmt};
 use smithay::{output::Mode, utils::Transform};
 
 use crate::{
-    config::MAX_POSITION,
+    config::{MAX_POSITION, OutputConfig},
     edid::Identity,
     layout::Rect,
     outputs::{Positions, any_overlap, connected, overlap},
@@ -215,10 +215,15 @@ impl Override {
         }
     }
 
-    /// Goes back to the config file for what it can say.
-    pub fn follow_config(&mut self) {
-        self.position = None;
-        self.scale = None;
+    /// Goes back to the config file for what it now says differently about
+    /// the output on connector `name`.
+    pub fn follow_config(&mut self, name: &str, old: &OutputConfig, new: &OutputConfig) {
+        if old.scale_of(name) != new.scale_of(name) {
+            self.scale = None;
+        }
+        if old.position_of(name) != new.position_of(name) {
+            self.position = None;
+        }
     }
 }
 
@@ -696,16 +701,37 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_config_takes_back_scale_and_position() {
-        let mut entry = Override {
+    fn a_saved_config_takes_back_only_what_it_changed() {
+        let before = Override {
             off: true,
             mode: Some(mode(1280, 720)),
             position: Some((0, 0)),
             scale: Some(2.0),
             transform: Some(Transform::_90),
         };
-        entry.follow_config();
-        assert_eq!((entry.position, entry.scale), (None, None));
-        assert!(entry.off && entry.mode.is_some() && entry.transform.is_some());
+        let follow = |name: &str, new: &str| {
+            let mut entry = before.clone();
+            entry.follow_config(
+                name,
+                &OutputConfig::default(),
+                &toml::from_str(new).unwrap(),
+            );
+            entry
+        };
+        let without_scale = Override {
+            scale: None,
+            ..before.clone()
+        };
+        let without_position = Override {
+            position: None,
+            ..before.clone()
+        };
+        assert_eq!(follow("A", "monitor.A.scale = 1.5"), without_scale);
+        assert_eq!(follow("B", "monitor.A.scale = 1.5"), before);
+        assert_eq!(follow("B", "scale = 1.5"), without_scale);
+        assert_eq!(
+            follow("A", "monitor.A = { x = 0, y = 0 }"),
+            without_position
+        );
     }
 }

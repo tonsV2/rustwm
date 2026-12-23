@@ -103,8 +103,8 @@ impl State {
             self.reconfigure_keyboard();
         }
         if old.output != self.config.output {
-            for entry in self.output_overrides.values_mut() {
-                entry.follow_config();
+            for (name, entry) in &mut self.output_overrides {
+                entry.follow_config(name, &old.output, &self.config.output);
             }
             self.apply_output_layout(&[]);
         }
