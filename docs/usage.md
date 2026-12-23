@@ -8,6 +8,8 @@ The search field edits like any text field, with a blinking caret: Left and Righ
 
 The panel works as usual while the overview is open: its tooltips, such as the clock's calendar, and its menus, such as a tray icon's, show in front of the overview. An open menu takes the keys, so the arrow keys, Return and Escape work in it rather than in the overview; only the brightness and volume keys, `Ctrl+Alt+Backspace` and the virtual terminal keys still go to rustwm. A click outside the menu closes it and does nothing else, and a Super tap closes the menu and the overview together.
 
+With several monitors, the overview opens on the one with the pointer and lists the windows of all of them. The others keep showing their windows, and a click there closes the overview. The Alt+Tab switcher, the brightness and volume indicator and the Log Out, Restart and Power Off dialogs also show on that monitor only. The top left corner that opens the overview is the first monitor's, the leftmost one, which also has the panel.
+
 The windows stay where they are underneath; the overview is only a picture of them, drawn by the compositor from the same textures it shows the windows with, so nothing is copied and no other program is involved.
 
 ## Night light
@@ -107,6 +109,7 @@ While locked:
 - Only the lock screen is drawn; windows, the overview and the Alt+Tab switcher are hidden, and all keyboard and mouse input goes to the lock screen.
 - Locking cancels a Log Out, Restart or Power Off dialog, its countdown and any wait for windows to close, unless logind has already been asked to act, and so does switching to another virtual terminal or user, so nothing closes windows or powers off for someone who is not there. The screen turning off cancels the dialog while it counts down or shows an error, but not the wait for windows after confirming, which only goes ahead when you close the last one.
 - The window keys are off, and so is `Ctrl+Alt+Backspace`, which would otherwise quit past the lock. `Ctrl+Alt+F1`…`F12` (VT switching) and the brightness and volume keys still work.
+- Every monitor is covered. swaylock is told that the screen is locked, which is what `-f` and `swayidle -w` wait for, only once every monitor that is on shows no windows any more. One plugged in while locked is black until swaylock draws on it.
 - If swaylock crashes, the screen stays black and locked. From another console than rustwm's (a free text console, or GNOME's terminal if it runs alongside), run `WAYLAND_DISPLAY=wayland-1 setsid -f swaylock -f` (the `ready` line in `logs/rustwm.log` names the socket) to get a lock screen back, then switch back to rustwm and unlock.
 - Screen captures are refused: a screen share pauses on its last frame from before the lock, and screenshots (including Print, with or without Shift or Alt) fail.
 - Unlocking returns focus to the window that had it.

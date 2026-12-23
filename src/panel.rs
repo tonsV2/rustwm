@@ -18,7 +18,7 @@ use smithay::{
 use tracing::{info, warn};
 
 use crate::{
-    commands,
+    commands::Helpers,
     config::{PanelMode, PanelPosition},
     state::State,
     switcher::SwitcherElement,
@@ -37,6 +37,16 @@ pub struct Panel {
     drawn: bool,
     hide_timer: Option<RegistrationToken>,
     slide: Option<Slide>,
+    launcher: Launcher,
+}
+
+/// The panel's program, which outlives its surface.
+#[derive(Default)]
+struct Launcher {
+    /// False until rustwm is ready to start programs.
+    started: bool,
+    /// The program and the name of the output it was told to use.
+    running: Option<(String, Helpers)>,
 }
 
 /// The panel sliding in or out.
@@ -69,27 +79,65 @@ impl Slide {
 
 impl State {
     pub fn start_panel(&mut self) {
+        self.panel.launcher.started = true;
+        self.keep_panel_on_first_output();
+    }
+
+    /// Starts the panel on the first output, again when another one became
+    /// the first. Without any output it stays as it is.
+    pub fn keep_panel_on_first_output(&mut self) {
         let config = &self.config.panel;
-        if config.command.is_empty() {
+        if !self.panel.launcher.started || config.command.is_empty() {
             return;
         }
-        info!(command = config.command, ?config.position, ?config.mode, "starting panel");
+        let Some(output) = self.first_output().map(|output| output.name()) else {
+            return;
+        };
+        let running = self.panel.launcher.running.as_ref();
+        if running.is_some_and(|(on, _)| *on == output) {
+            return;
+        }
+        info!(command = config.command, output, ?config.position, ?config.mode, "starting panel");
         let envs = [
+            ("RUSTWM_PANEL_OUTPUT", output.as_str()),
             ("RUSTWM_PANEL_POSITION", config.position.name()),
             ("RUSTWM_PANEL_MODE", config.mode.name()),
         ];
-        commands::run_with(&config.command, &self.child_env(), &envs, || {});
+        // Dropping the old program's helper stops it.
+        self.panel.launcher.running = None;
+        let program = Helpers::default();
+        program.run_with(&config.command, &self.child_env(), &envs);
+        self.panel.launcher.running = Some((output, program));
     }
 
     fn auto_hide(&self) -> bool {
         self.config.panel.mode == PanelMode::AutoHide
     }
 
-    pub fn is_panel(&self, namespace: &str) -> bool {
-        self.auto_hide() && namespace == self.config.panel.namespace
+    /// Whether a new surface on `output` is the panel rustwm hides and shows.
+    /// A bar on any other output is an ordinary layer surface.
+    pub fn is_panel(&self, namespace: &str, output: &Output) -> bool {
+        self.auto_hide()
+            && namespace == self.config.panel.namespace
+            && self.first_output().as_ref() == Some(output)
+    }
+
+    /// Whether the overview is open on the panel's output.
+    fn overview_over_panel(&self) -> bool {
+        let surface = self.panel.surface.as_ref();
+        surface.is_some_and(|(output, _)| self.overview.covers(output))
+    }
+
+    fn forget_panel_surface(&mut self) {
+        self.cancel_panel_hide();
+        self.panel = Panel {
+            launcher: std::mem::take(&mut self.panel.launcher),
+            ..Panel::default()
+        };
     }
 
     pub fn panel_created(&mut self, output: Output, layer: LayerSurface) {
+        self.forget_panel_surface();
         self.panel.surface = Some((output, layer));
         self.panel.shown = true;
         self.panel.mapped = true;
@@ -106,7 +154,7 @@ impl State {
             return;
         }
         self.panel.drawn = true;
-        if self.panel.shown && !self.panel_in_use() && !self.overview.open {
+        if self.panel.shown && !self.panel_in_use() && !self.overview_over_panel() {
             self.hide_panel(false);
         }
     }
@@ -118,8 +166,7 @@ impl State {
             .as_ref()
             .is_some_and(|(_, layer)| layer.wl_surface() == surface)
         {
-            self.cancel_panel_hide();
-            self.panel = Panel::default();
+            self.forget_panel_surface();
         }
     }
 
@@ -128,11 +175,12 @@ impl State {
         let Some((output, _)) = self.panel.surface.clone() else {
             return;
         };
-        if self.is_locked() || self.overview.open {
+        if self.is_locked() || self.overview_over_panel() {
             return;
         }
         if !self.panel.shown {
-            if let Some(geo) = self.space.output_geometry(&output) {
+            let geo = self.space.output_geometry(&output);
+            if let Some(geo) = geo.filter(|geo| geo.to_f64().contains(pos)) {
                 let at_edge = match self.config.panel.position {
                     PanelPosition::Top => pos.y < (geo.loc.y + 1) as f64,
                     PanelPosition::Bottom => pos.y >= (geo.loc.y + geo.size.h - 1) as f64,
@@ -212,8 +260,11 @@ impl State {
     /// aside for it meanwhile, since the overview covers them; if the panel
     /// stays because the pointer is on it, they are pushed once the overview
     /// closes.
+    ///
+    /// Nothing changes for a panel on another output than the overview's.
     pub fn overview_panel(&mut self, open: bool) {
-        if !self.auto_hide() {
+        let output = self.panel.surface.as_ref().map(|(output, _)| output);
+        if !self.auto_hide() || output != self.overview.output.as_ref() {
             return;
         }
         if open {
@@ -266,7 +317,7 @@ impl State {
         drop(map);
         self.panel.mapped = true;
         self.panel.slide = None;
-        if !self.overview.open {
+        if !self.overview_over_panel() {
             self.relayout_output(&output);
         }
     }
@@ -284,7 +335,7 @@ impl State {
             map.arrange();
             drop(map);
             self.panel.mapped = false;
-            if !self.overview.open {
+            if !self.overview_over_panel() {
                 self.relayout_output(&output);
             }
         }
