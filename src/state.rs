@@ -525,6 +525,14 @@ impl State {
         if let Some(first) = self.first_output() {
             self.adopt_windows(&first);
         }
+        if self.overview.output.as_ref() == Some(output) {
+            self.close_overview();
+        }
+        if self.switcher.output.as_ref() == Some(output) {
+            self.cancel_switch();
+        }
+        self.end_session.forget_drawn();
+        self.lock_output_removed(output);
     }
 
     /// Moves every output to its place, which may have changed because one
@@ -571,6 +579,7 @@ impl State {
             self.relayout_output(output);
             self.centre_floating(output);
         }
+        self.keep_panel_on_first_output();
 
         let Some(pointer) = pointer else {
             return;
@@ -649,6 +658,14 @@ impl State {
             .or_else(|| focused.filter(|focused| self.space.outputs().any(|o| &o == focused)))
             .cloned()
             .or_else(|| self.first_output())
+    }
+
+    /// The output an indicator or dialog is shown on: the one it is on
+    /// already, or the active one when it opens or that one went away.
+    pub fn overlay_output(&self, current: Option<Output>) -> Option<Output> {
+        current
+            .filter(|current| self.space.outputs().any(|o| o == current))
+            .or_else(|| self.active_output())
     }
 
     /// The leftmost output, the topmost of those.
@@ -981,14 +998,13 @@ impl State {
     }
 
     /// Whether the backend shows a picture at all: not while another VT has
-    /// the screen, or while the monitor is off or missing.
+    /// the screen, or while every monitor is off or missing.
     pub fn is_showing(&self) -> bool {
-        match &self.backend {
+        let has_screen = match &self.backend {
             Backend::Winit(_) | Backend::Headless(_) => true,
-            Backend::Udev(udev) => udev
-                .output()
-                .is_some_and(|output| udev.is_active() && !self.is_powered_off(output)),
-        }
+            Backend::Udev(udev) => udev.is_active(),
+        };
+        has_screen && self.space.outputs().any(|o| !self.is_powered_off(o))
     }
 
     /// Finds the layer surface with `surface` as its main surface.

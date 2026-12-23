@@ -114,6 +114,8 @@ pub struct EndSession {
     /// The panel last drawn, for this view and scale.
     cache: Option<((View, u64), MemoryRenderBuffer)>,
     drawn: Option<Drawn>,
+    /// The output the panel is on while it shows.
+    output: Option<Output>,
     /// When a screen was last turned back on. A monitor stays black for a
     /// second or more after that though frames are drawn, so the dialog's
     /// buttons do not take clicks for [`WAKE_GRACE`].
@@ -138,6 +140,7 @@ impl EndSession {
             icons: IconCache::default(),
             cache: None,
             drawn: None,
+            output: None,
             powered_on_at: None,
         }
     }
@@ -666,17 +669,30 @@ impl State {
     }
 
     /// The dialog for `output`, front to back: the panel, then the dimming
-    /// behind a modal one. Empty when nothing is shown.
+    /// behind a modal one. Empty when nothing is shown or another output has
+    /// it.
     pub fn end_session_elements(&mut self, output: &Output) -> Vec<SwitcherElement> {
         let placement = match self.end_session.machine.phase {
             _ if self.is_locked() => None,
             Phase::Confirm { .. } | Phase::Error { .. } => Some(Placement::Centre),
-            // The overview covers the panel; closing it brings it back.
-            Phase::Blocked { .. } if !self.overview.open => Some(Placement::Bottom),
+            Phase::Blocked { .. } => Some(Placement::Bottom),
             _ => None,
         };
-        let geometry = self.space.output_geometry(output);
-        let (Some(placement), Some(geometry)) = (placement, geometry) else {
+        let Some(placement) = placement else {
+            self.end_session.drawn = None;
+            self.end_session.output = None;
+            return Vec::new();
+        };
+        let current = self.end_session.output.take();
+        self.end_session.output = self.overlay_output(current);
+        if self.end_session.output.as_ref() != Some(output) {
+            return Vec::new();
+        }
+        // The overview covers the list of open windows; closing it brings it
+        // back.
+        let covered = placement == Placement::Bottom && self.overview.covers(output);
+        let geometry = self.space.output_geometry(output).filter(|_| !covered);
+        let Some(geometry) = geometry else {
             self.end_session.drawn = None;
             return Vec::new();
         };

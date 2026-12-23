@@ -102,7 +102,7 @@ impl State {
             self.bell.drawn = 0.0;
             return Vec::new();
         }
-        if self.overview.open {
+        if self.overview.covers(output) {
             return Vec::new();
         }
         let Some(output_geometry) = self.space.output_geometry(output) else {

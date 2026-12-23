@@ -1,5 +1,6 @@
-// Waybar config for rustwm, started by rustwm-panel, which fills in @POSITION@, @LAYER@ and @EXCLUSIVE@ from [panel] in rustwm's config.toml. Copy this directory to ~/.config/rustwm/waybar to change it.
+// Waybar config for rustwm, started by rustwm-panel, which fills in @POSITION@, @LAYER@ and @EXCLUSIVE@ from [panel] in rustwm's config.toml and @OUTPUT@ with the first monitor's name. Copy this directory to ~/.config/rustwm/waybar to change it.
 {
+    "output": "@OUTPUT@",
     "position": "@POSITION@",
     "layer": "@LAYER@",
     "exclusive": @EXCLUSIVE@,
