@@ -1,7 +1,8 @@
 //! DRM/KMS backend: runs directly on the hardware from a text console.
 //!
-//! Deliberately simple: one GPU and one output. The first connected monitor
-//! is used; others are ignored until it is unplugged.
+//! One GPU and every monitor connected to it, each drawn at its own pace.
+//! What to do with which monitor is decided in [`crate::screens`], which has
+//! tests; only this file talks to the GPU.
 
 use std::{
     path::PathBuf,
@@ -45,7 +46,7 @@ use smithay::{
             EventLoop, LoopHandle, RegistrationToken,
             timer::{TimeoutAction, Timer},
         },
-        drm::control::{Device as ControlDevice, ModeTypeFlags, connector, crtc},
+        drm::control::{Device as ControlDevice, ModeTypeFlags, ResourceHandles, connector, crtc},
         input::{self, Libinput},
         rustix::fs::OFlags,
         wayland_server::{DisplayHandle, backend::GlobalId},
@@ -63,6 +64,7 @@ use crate::{
     cursor::Cursors,
     gamma::{self, CrtcGamma},
     handlers::LOCKED_BACKGROUND,
+    screens::{self, Display, FrameLoop, Monitor},
     state::{Backend, State},
     switcher::SwitcherElement,
 };
@@ -83,6 +85,8 @@ const COLOR_FORMATS: [Fourcc; 2] = [Fourcc::Argb8888, Fourcc::Xrgb8888];
 /// switch pauses it within milliseconds, after which the session being
 /// inactive keeps the table alone anyway.
 const VT_SWITCH_TIMEOUT: Duration = Duration::from_secs(10);
+/// How often [`FrameLoop::tick`] looks for a monitor that shows no frames.
+const TICK: Duration = Duration::from_millis(250);
 pub const BACKGROUND: [f32; 4] = [0.1, 0.1, 0.1, 1.0];
 
 render_elements! {
@@ -100,7 +104,12 @@ pub struct UdevData {
     input_devices: Vec<smithay::reexports::input::Device>,
     pub renderer: GlesRenderer,
     drm: GbmOutputManager,
-    screen: Option<Screen>,
+    screens: Vec<Screen>,
+    /// Monitors the GPU could not drive next to the others; see
+    /// [`screens::changes`].
+    refused: Vec<connector::Handle>,
+    /// A monitor was plugged in or out while another VT had the session.
+    rescan: bool,
     pub cursors: Cursors,
     /// False while another VT has the session; the GPU must not be touched.
     pub active: bool,
@@ -110,20 +119,16 @@ pub struct UdevData {
     /// switch fails or the session comes back, with [`VT_SWITCH_TIMEOUT`]
     /// as a last resort.
     switching_vt: Option<Instant>,
-    /// A render is already queued, either waiting for vblank or on a timer.
-    render_pending: bool,
-    /// The queued frame was drawn while locked; once it is on screen the
-    /// locker can be told that the session is locked.
-    lock_frame_queued: bool,
 }
 
-/// The monitor currently in use.
+/// A monitor in use.
 struct Screen {
     output: Output,
     global: GlobalId,
     connector: connector::Handle,
     drm_output: GbmOutput,
     refresh: Duration,
+    frames: FrameLoop,
     /// The night light's tint; `None` when the display controller has no
     /// gamma table.
     gamma: Option<CrtcGamma>,
@@ -232,12 +237,12 @@ pub fn init_backend(
             input_devices: Vec::new(),
             renderer,
             drm,
-            screen: None,
+            screens: Vec::new(),
+            refused: Vec::new(),
+            rescan: false,
             cursors: Cursors::load(1),
             active: true,
             switching_vt: None,
-            render_pending: false,
-            lock_frame_queued: false,
         },
         dmabuf_state,
         drm_events,
@@ -325,14 +330,21 @@ fn insert_sources(
                     }
                     // Whoever had the display meanwhile may have set its own
                     // gamma table.
-                    if let Some(gamma) = udev.screen.as_mut().and_then(|s| s.gamma.as_mut()) {
-                        gamma.forget();
+                    for screen in &mut udev.screens {
+                        if let Some(gamma) = &mut screen.gamma {
+                            gamma.forget();
+                        }
+                        screen.frames.reset();
                     }
-                    udev.render_pending = false;
-                    // Resuming lit the monitor again; the user switched back
-                    // and wants to see it.
+                    if std::mem::take(&mut udev.rescan) {
+                        scan_connectors(state);
+                    }
+                    // Resuming lit the monitors again; the user switched back
+                    // and wants to see them.
                     state.power_on_outputs();
-                    render(state);
+                    for output in outputs(state) {
+                        render(state, &output);
+                    }
                     // Shows neutral at once, over whatever table the other
                     // VT left, then fades the tint back in.
                     state.night_light_untinted();
@@ -352,15 +364,28 @@ fn insert_sources(
         })
         .map_err(|e| insert_error(e.error))?;
 
+    handle
+        .insert_source(Timer::from_duration(TICK), |_, _, state| {
+            check_for_stuck_screens(state);
+            TimeoutAction::ToDuration(TICK)
+        })
+        .map_err(|e| insert_error(e.error))?;
+
     Ok(drm_events)
 }
 
-/// Sets up the first connected monitor if none is in use, and tears down
-/// the current one if it was unplugged.
+/// Starts driving monitors that were plugged in and stops driving those that
+/// were unplugged. The others are left alone.
 pub fn scan_connectors(state: &mut State) {
     let Backend::Udev(udev) = &mut state.backend else {
         return;
     };
+    // The GPU belongs to another VT; a monitor could be neither lit nor
+    // turned off.
+    if !udev.active {
+        udev.rescan = true;
+        return;
+    }
     let device = udev.drm.device();
     let resources = match device.resource_handles() {
         Ok(resources) => resources,
@@ -375,59 +400,90 @@ pub fn scan_connectors(state: &mut State) {
         .filter_map(|&handle| device.get_connector(handle, true).ok())
         .filter(|info| info.state() == connector::State::Connected)
         .collect();
-
-    if let Some(screen) = &udev.screen
-        && !connected
-            .iter()
-            .any(|info| info.handle() == screen.connector)
-    {
-        remove_screen(state);
-    }
-
-    let Backend::Udev(udev) = &state.backend else {
-        return;
-    };
-    if udev.screen.is_some() {
-        return;
-    }
-    let Some(info) = connected.into_iter().next() else {
+    if connected.is_empty() {
         warn!("no monitor connected");
-        return;
-    };
-    let Some(crtc) = pick_crtc(udev.drm.device(), &info, &resources) else {
-        warn!(connector = ?info.handle(), "no free display controller for monitor");
-        return;
-    };
-    add_screen(state, info, crtc);
+    }
+
+    let handles: Vec<connector::Handle> = connected.iter().map(|info| info.handle()).collect();
+    let driven: Vec<connector::Handle> = udev.screens.iter().map(|s| s.connector).collect();
+    let changes = screens::changes(&handles, &driven, &mut udev.refused);
+    let new: Vec<Monitor> = connected
+        .iter()
+        .filter(|info| changes.new.contains(&info.handle()))
+        .map(|info| describe(device, info, &resources))
+        .collect();
+
+    for connector in changes.gone {
+        remove_screen(state, connector);
+    }
+    let refused = screens::bring_up(
+        &mut Gpu {
+            state,
+            connected: &connected,
+        },
+        &new,
+    );
+    if let Backend::Udev(udev) = &mut state.backend {
+        udev.refused.extend(refused);
+    }
 }
 
-fn pick_crtc(
-    device: &DrmDevice,
-    info: &connector::Info,
-    resources: &smithay::reexports::drm::control::ResourceHandles,
-) -> Option<crtc::Handle> {
-    info.encoders()
+fn describe(device: &DrmDevice, info: &connector::Info, resources: &ResourceHandles) -> Monitor {
+    let crtcs = info
+        .encoders()
         .iter()
         .filter_map(|&encoder| device.get_encoder(encoder).ok())
         .flat_map(|encoder| resources.filter_crtcs(encoder.possible_crtcs()))
-        .next()
+        .collect();
+    Monitor {
+        connector: info.handle(),
+        name: output_name(info),
+        crtcs,
+    }
 }
 
-fn add_screen(state: &mut State, info: connector::Info, crtc: crtc::Handle) {
-    let Backend::Udev(udev) = &mut state.backend else {
-        return;
-    };
+fn output_name(info: &connector::Info) -> String {
+    format!("{}-{}", info.interface().as_str(), info.interface_id())
+}
+
+struct Gpu<'a> {
+    state: &'a mut State,
+    connected: &'a [connector::Info],
+}
+
+impl Display for Gpu<'_> {
+    /// Asks Smithay rather than looking at the screens: it also keeps the
+    /// controller of a monitor whose very first frame failed.
+    fn busy_crtcs(&mut self) -> Vec<crtc::Handle> {
+        let Backend::Udev(udev) = &mut self.state.backend else {
+            return Vec::new();
+        };
+        udev.drm
+            .with_compositors(|compositors| compositors.keys().copied().collect())
+    }
+
+    fn light_up(&mut self, connector: connector::Handle, crtc: crtc::Handle) -> bool {
+        self.connected
+            .iter()
+            .find(|info| info.handle() == connector)
+            .is_some_and(|info| add_screen(self.state, info, crtc))
+    }
+}
+
+/// False when the GPU refuses the monitor.
+fn add_screen(state: &mut State, info: &connector::Info, crtc: crtc::Handle) -> bool {
     let Some(&drm_mode) = info
         .modes()
         .iter()
         .find(|mode| mode.mode_type().contains(ModeTypeFlags::PREFERRED))
         .or_else(|| info.modes().first())
     else {
-        warn!("monitor reports no modes");
-        return;
+        // Not refused, so it is tried again once it does report some.
+        warn!(output = output_name(info), "monitor reports no modes");
+        return true;
     };
     let mode = Mode::from(drm_mode);
-    let name = format!("{}-{}", info.interface().as_str(), info.interface_id());
+    let name = output_name(info);
     let (phys_w, phys_h) = info.size().unwrap_or((0, 0));
     let scale = output_scale(&state.config.output, &name, mode, phys_w);
 
@@ -440,37 +496,42 @@ fn add_screen(state: &mut State, info: connector::Info, crtc: crtc::Handle) {
             model: "Unknown".into(),
         },
     );
-    let global = output.create_global::<State>(&state.display_handle);
     output.change_current_state(
         Some(mode),
         Some(Transform::Normal),
         Some(OutputScale::Fractional(scale)),
         Some((0, 0).into()),
     );
-    // Cursor images come in whole-number sizes; drawing a larger one scaled
-    // down keeps it sharp.
-    udev.cursors = Cursors::load(scale.ceil() as i32);
     output.set_preferred(mode);
 
-    let drm_output = match udev.drm.initialize_output::<_, OutputElements>(
+    // To make room for another monitor, Smithay may draw the others again
+    // with less bandwidth. Without their contents it would draw them black.
+    let mut others = DrmOutputRenderElements::default();
+    for (output, crtc) in lit_screens(state) {
+        let frame = draw(state, &output);
+        others.add_output(&crtc, frame.background.into(), frame.elements);
+    }
+    let Backend::Udev(udev) = &mut state.backend else {
+        return false;
+    };
+    let result = udev.drm.initialize_output::<_, OutputElements>(
         crtc,
         drm_mode,
         &[info.handle()],
         &output,
         None,
         &mut udev.renderer,
-        &DrmOutputRenderElements::default(),
-    ) {
+        &others,
+    );
+    turn_off_again(state);
+    let drm_output = match result {
         Ok(drm_output) => drm_output,
         Err(err) => {
             error!(%err, output = name, "failed to set up monitor");
-            state.display_handle.remove_global::<State>(global);
-            return;
+            return false;
         }
     };
 
-    let refresh = Duration::from_secs_f64(1000.0 / mode.refresh.max(1) as f64);
-    let gamma = CrtcGamma::new(udev.drm.device(), crtc);
     info!(
         output = name,
         width = mode.size.w,
@@ -479,26 +540,63 @@ fn add_screen(state: &mut State, info: connector::Info, crtc: crtc::Handle) {
         scale,
         "output added"
     );
-    udev.screen = Some(Screen {
+    let global = output.create_global::<State>(&state.display_handle);
+    let Backend::Udev(udev) = &mut state.backend else {
+        return false;
+    };
+    let gamma = CrtcGamma::new(udev.drm.device(), crtc);
+    let first = udev.screens.is_empty();
+    udev.screens.push(Screen {
         output: output.clone(),
         global,
         connector: info.handle(),
         drm_output,
-        refresh,
+        refresh: Duration::from_secs_f64(1000.0 / mode.refresh.max(1) as f64),
+        frames: FrameLoop::default(),
         gamma,
     });
+    udev.load_cursors();
 
     state.add_output(&output);
-    if let Some(pointer) = state.seat.get_pointer() {
+    if first && let Some(pointer) = state.seat.get_pointer() {
         let center = (
             mode.size.w as f64 / scale / 2.0,
             mode.size.h as f64 / scale / 2.0,
         );
         pointer.set_location(center.into());
     }
-    render(state);
+    render(state, &output);
     // After the first frame, which enabled the display controller.
     apply_gamma(state);
+    true
+}
+
+/// The monitors that are not turned off, and their display controllers.
+fn lit_screens(state: &State) -> Vec<(Output, crtc::Handle)> {
+    let Backend::Udev(udev) = &state.backend else {
+        return Vec::new();
+    };
+    udev.screens
+        .iter()
+        .filter(|screen| !state.is_powered_off(&screen.output))
+        .map(|screen| (screen.output.clone(), screen.drm_output.crtc()))
+        .collect()
+}
+
+/// Smithay's redraw for a new monitor also lights the ones that are off.
+fn turn_off_again(state: &mut State) {
+    for output in outputs(state) {
+        if state.is_powered_off(&output) {
+            set_power(state, &output, false);
+        }
+    }
+}
+
+fn outputs(state: &State) -> Vec<Output> {
+    match &state.backend {
+        Backend::Udev(udev) => udev.screens.iter().map(|s| s.output.clone()).collect(),
+        _ => Vec::new(),
+    }
 }
 
 fn output_scale(config: &OutputConfig, name: &str, mode: Mode, width_mm: u32) -> f64 {
@@ -517,35 +615,35 @@ pub fn reconfigure_input(state: &mut State) {
     }
 }
 
-/// Gives the monitor the configured scale, if it changed.
+/// Gives each monitor its configured scale, if that changed.
 pub fn rescale_output(state: &mut State) {
-    let Backend::Udev(udev) = &mut state.backend else {
-        return;
-    };
-    let Some(output) = udev.output().cloned() else {
-        return;
-    };
-    let Some(mode) = output.current_mode() else {
-        return;
-    };
-    let width_mm = output.physical_properties().size.w.max(0) as u32;
-    let scale = output_scale(&state.config.output, &output.name(), mode, width_mm);
-    if scale == output.current_scale().fractional_scale() {
-        return;
+    for output in outputs(state) {
+        let Some(mode) = output.current_mode() else {
+            continue;
+        };
+        let width_mm = output.physical_properties().size.w.max(0) as u32;
+        let scale = output_scale(&state.config.output, &output.name(), mode, width_mm);
+        if scale == output.current_scale().fractional_scale() {
+            continue;
+        }
+        info!(output = output.name(), scale, "output scale changed");
+        output.change_current_state(None, None, Some(OutputScale::Fractional(scale)), None);
+        if let Backend::Udev(udev) = &mut state.backend {
+            udev.load_cursors();
+        }
+        state.output_rescaled(&output);
     }
-    info!(output = output.name(), scale, "output scale changed");
-    output.change_current_state(None, None, Some(OutputScale::Fractional(scale)), None);
-    udev.cursors = Cursors::load(scale.ceil() as i32);
-    state.output_rescaled(&output);
 }
 
-fn remove_screen(state: &mut State) {
+fn remove_screen(state: &mut State, connector: connector::Handle) {
     let Backend::Udev(udev) = &mut state.backend else {
         return;
     };
-    let Some(screen) = udev.screen.take() else {
+    let Some(index) = udev.screens.iter().position(|s| s.connector == connector) else {
         return;
     };
+    let screen = udev.screens.remove(index);
+    udev.load_cursors();
     info!(output = screen.output.name(), "output removed");
     state.remove_output(&screen.output);
     state.display_handle.disable_global::<State>(screen.global);
@@ -555,74 +653,95 @@ fn on_vblank(state: &mut State, crtc: crtc::Handle) {
     let Backend::Udev(udev) = &mut state.backend else {
         return;
     };
-    let Some(screen) = &mut udev.screen else {
+    let mut screens = udev.screens.iter_mut();
+    let Some(screen) = screens.find(|s| s.drm_output.crtc() == crtc) else {
         return;
     };
-    if screen.drm_output.crtc() != crtc {
-        return;
-    }
     let output = screen.output.clone();
     if let Err(err) = screen.drm_output.frame_submitted() {
         warn!(?err, "frame was not presented");
     }
-    udev.render_pending = false;
-    if std::mem::take(&mut udev.lock_frame_queued) {
+    let landed = screen.frames.landed();
+    if landed.off_due {
+        screen.turn_off();
+    }
+    if landed.gamma_due {
+        let kelvin = state.night_light.kelvin();
+        udev.tint(kelvin, |screen| screen.output == output);
+    }
+    if landed.locked {
         state.lock_frame_shown(&output);
     }
-    render(state);
+    render(state, &output);
 }
 
-/// Draws a frame if anything changed, then sends frame callbacks.
-///
-/// When nothing changed no page flip happens, so no vblank will arrive to
-/// trigger the next frame; a timer at the refresh interval takes its place.
-pub fn render(state: &mut State) {
-    let hidden = state.lock_hides_windows();
-    let output = match &state.backend {
-        Backend::Udev(UdevData {
-            active: true,
-            render_pending: false,
-            screen: Some(screen),
-            ..
-        }) => Some(screen.output.clone()),
-        _ => None,
-    };
-    // A monitor that is off stays dark until something turns it on.
-    if output.as_ref().is_some_and(|o| state.is_powered_off(o)) {
-        return;
+/// Gives up on page flips that never complete, so that such a monitor holds
+/// up nothing else, and tries to draw on it again.
+fn check_for_stuck_screens(state: &mut State) {
+    for (output, _) in lit_screens(state) {
+        let Backend::Udev(udev) = &mut state.backend else {
+            return;
+        };
+        if !udev.active {
+            return;
+        }
+        let Some(screen) = udev.screen(&output) else {
+            continue;
+        };
+        let was_stuck = screen.frames.is_stuck();
+        if !screen.frames.tick() {
+            continue;
+        }
+        if !was_stuck {
+            warn!(output = output.name(), "monitor shows no frames");
+        }
+        let _ = screen.drm_output.frame_submitted();
+        // The next frame must not count as unchanged.
+        screen.drm_output.reset_buffers();
+        render(state, &output);
+        // A lock no longer waits for a frame on it.
+        state.confirm_lock();
     }
-    let switcher = match &output {
-        Some(output) if !hidden => state.overlay_elements(output),
-        _ => Vec::new(),
+}
+
+/// What a monitor shows.
+struct Frame {
+    /// Front to back.
+    elements: Vec<OutputElements>,
+    background: [f32; 4],
+    flags: FrameFlags,
+}
+
+fn draw(state: &mut State, output: &Output) -> Frame {
+    let hidden = state.lock_hides_windows();
+    let switcher = if hidden {
+        Vec::new()
+    } else {
+        state.overlay_elements(output)
     };
-    let fade = output.as_ref().and_then(|o| state.fade.element(o));
-    let lock_surface = output
-        .as_ref()
-        .and_then(|o| state.lock_surface(o))
-        .map(|s| s.wl_surface().clone());
+    let fade = state.fade.element(output);
+    let lock_surface = state.lock_surface(output).map(|s| s.wl_surface().clone());
+    let origin = state.space.output_geometry(output).unwrap_or_default().loc;
     let pointer_location = state
         .seat
         .get_pointer()
         .map(|p| p.current_location())
-        .unwrap_or_default();
+        .unwrap_or_default()
+        - origin.to_f64();
     let State {
         backend,
         space,
         cursor_status,
-        loop_handle,
         ..
     } = state;
-    let Backend::Udev(udev) = backend else {
-        return;
-    };
-    if !udev.active || udev.render_pending {
-        return;
-    }
-    let Some(screen) = &mut udev.screen else {
-        return;
-    };
-
     let mut elements: Vec<OutputElements> = Vec::new();
+    let Backend::Udev(udev) = backend else {
+        return Frame {
+            elements,
+            background: LOCKED_BACKGROUND,
+            flags: FrameFlags::empty(),
+        };
+    };
 
     // Elements are ordered front to back. The fade to black comes first,
     // in front of the cursor too, then the cursor.
@@ -631,7 +750,7 @@ pub fn render(state: &mut State) {
         fade.map(SwitcherElement::Solid)
             .map(OutputElements::Switcher),
     );
-    let scale = Scale::from(screen.output.current_scale().fractional_scale());
+    let scale = Scale::from(output.current_scale().fractional_scale());
     elements.extend(cursor_elements(
         &mut udev.renderer,
         &mut udev.cursors,
@@ -656,7 +775,7 @@ pub fn render(state: &mut State) {
     } else {
         elements.extend(switcher.into_iter().map(OutputElements::Switcher));
 
-        match space_render_elements(&mut udev.renderer, [&*space], &screen.output, 1.0) {
+        match space_render_elements(&mut udev.renderer, [&*space], output, 1.0) {
             Ok(space_elements) => elements.extend(space_elements.into_iter().map(Into::into)),
             Err(err) => warn!(?err, "failed to collect window elements"),
         }
@@ -679,44 +798,88 @@ pub fn render(state: &mut State) {
     } else {
         FrameFlags::DEFAULT
     };
-    let (queued, unchanged) =
-        match screen
-            .drm_output
-            .render_frame(&mut udev.renderer, &elements, background, flags)
-        {
-            Ok(result) if !result.is_empty => match screen.drm_output.queue_frame(()) {
-                Ok(()) => (true, false),
-                Err(err) => {
-                    warn!(?err, "failed to queue frame");
-                    (false, false)
-                }
-            },
-            Ok(_) => (false, true),
+    Frame {
+        elements,
+        background,
+        flags,
+    }
+}
+
+/// Draws a frame on `output` if anything changed, then sends frame callbacks.
+/// Does nothing while the last one is not on screen yet.
+///
+/// When nothing changed no page flip happens, so no vblank will arrive to
+/// trigger the next frame; a timer at the refresh interval takes its place.
+fn render(state: &mut State, output: &Output) {
+    let Backend::Udev(udev) = &mut state.backend else {
+        return;
+    };
+    let ready = udev.active && udev.screen(output).is_some_and(|s| s.frames.is_ready());
+    // A monitor that is off stays dark until something turns it on.
+    if !ready || state.is_powered_off(output) {
+        return;
+    }
+    let hidden = state.lock_hides_windows();
+    let frame = draw(state, output);
+    let Backend::Udev(UdevData {
+        screens, renderer, ..
+    }) = &mut state.backend
+    else {
+        return;
+    };
+    let Some(screen) = screens.iter_mut().find(|s| &s.output == output) else {
+        return;
+    };
+    let stuck = screen.frames.is_stuck();
+    let (queued, unchanged) = match screen.drm_output.render_frame(
+        renderer,
+        &frame.elements,
+        frame.background,
+        frame.flags,
+    ) {
+        Ok(result) if !result.is_empty => match screen.drm_output.queue_frame(()) {
+            Ok(()) => (true, false),
             Err(err) => {
-                warn!(?err, "failed to render frame");
+                if !stuck {
+                    warn!(?err, "failed to queue frame");
+                }
                 (false, false)
             }
-        };
-
-    udev.render_pending = true;
-    udev.lock_frame_queued = hidden && queued;
-    if !queued {
-        let _ = loop_handle.insert_source(Timer::from_duration(screen.refresh), |_, _, state| {
-            if let Backend::Udev(udev) = &mut state.backend {
-                udev.render_pending = false;
+        },
+        Ok(_) => (false, true),
+        Err(err) => {
+            if !stuck {
+                warn!(?err, "failed to render frame");
             }
-            render(state);
-            TimeoutAction::Drop
-        });
+            (false, false)
+        }
+    };
+
+    if queued {
+        screen.frames.queued(hidden);
+    } else {
+        let timer = screen.frames.wait(unchanged);
+        let delay = screen.refresh;
+        let output = output.clone();
+        let _ = state
+            .loop_handle
+            .insert_source(Timer::from_duration(delay), move |_, _, state| {
+                if let Backend::Udev(udev) = &mut state.backend
+                    && let Some(screen) = udev.screen(&output)
+                    && screen.frames.timer_fired(timer)
+                {
+                    render(state, &output);
+                }
+                TimeoutAction::Drop
+            });
     }
 
-    let output = screen.output.clone();
     // Nothing changed since a frame that was already drawn locked.
     if hidden && unchanged {
-        state.lock_frame_shown(&output);
+        state.lock_frame_shown(output);
     }
-    crate::capture::render_queued(state, &output);
-    state.send_frame_callbacks(&output);
+    crate::capture::render_queued(state, output);
+    state.send_frame_callbacks(output);
 }
 
 /// The pointer at `pointer_location`, for the screen and for screen
@@ -777,27 +940,26 @@ pub fn cursor_elements(
     elements
 }
 
-/// Turns the monitor off by disabling its display controller, or back on
+/// Turns a monitor off by disabling its display controller, or back on
 /// by drawing a frame, which enables it again.
 pub fn set_power(state: &mut State, output: &Output, on: bool) {
     let Backend::Udev(udev) = &mut state.backend else {
         return;
     };
-    let Some(screen) = udev.screen.as_mut().filter(|s| &s.output == output) else {
+    let active = udev.active;
+    let Some(screen) = udev.screen(output) else {
         return;
     };
     if on {
-        // Redraw everything rather than only what changed while off.
-        screen.drm_output.reset_buffers();
-        udev.render_pending = false;
-        render(state);
+        if screen.frames.power_on() {
+            // Redraw everything rather than only what changed while off.
+            screen.drm_output.reset_buffers();
+            render(state, output);
+        }
         // In case a write failed while the controller was off.
         apply_gamma(state);
-    } else if udev.active {
-        if let Err(err) = screen.drm_output.with_compositor(|c| c.clear()) {
-            warn!(%err, "failed to turn the monitor off");
-        }
-        udev.lock_frame_queued = false;
+    } else if active && !screen.frames.hold_off() {
+        screen.turn_off();
     }
 }
 
@@ -829,28 +991,14 @@ pub fn change_vt(state: &mut State, vt: i32) {
     }
 }
 
-/// Gives the screen the night light's current temperature. Does nothing
+/// Gives every screen the night light's current temperature. Does nothing
 /// nested, while another VT has the session, or without a gamma table.
 pub fn apply_gamma(state: &mut State) {
     let kelvin = state.night_light.kelvin();
     let Backend::Udev(udev) = &mut state.backend else {
         return;
     };
-    if !udev.active {
-        return;
-    }
-    if udev
-        .switching_vt
-        .is_some_and(|asked| asked.elapsed() < VT_SWITCH_TIMEOUT)
-    {
-        return;
-    }
-    let Some(screen) = &mut udev.screen else {
-        return;
-    };
-    if let Some(gamma) = &mut screen.gamma {
-        gamma.set(udev.drm.device(), kelvin);
-    }
+    udev.tint(kelvin, |_| true);
 }
 
 /// Applies the input settings to a newly connected mouse, touchpad or
@@ -879,9 +1027,42 @@ impl UdevData {
         self.renderer.shm_formats().collect()
     }
 
-    /// The output being drawn to, if a monitor is connected.
-    pub fn output(&self) -> Option<&Output> {
-        self.screen.as_ref().map(|screen| &screen.output)
+    fn screen(&mut self, output: &Output) -> Option<&mut Screen> {
+        self.screens.iter_mut().find(|s| &s.output == output)
+    }
+
+    /// Whether the monitor of `output` has shown no frame for seconds.
+    pub fn is_stuck(&self, output: &Output) -> bool {
+        let mut screens = self.screens.iter();
+        screens.any(|s| &s.output == output && s.frames.is_stuck())
+    }
+
+    /// Loads cursor images for the largest scale in use. They come in
+    /// whole-number sizes; drawing a larger one scaled down keeps it sharp.
+    fn load_cursors(&mut self) {
+        let scales = self.screens.iter().map(|s| s.output.current_scale());
+        let largest = scales
+            .map(|scale| scale.fractional_scale().ceil() as i32)
+            .max();
+        self.cursors = Cursors::load(largest.unwrap_or(1));
+    }
+
+    /// Sets the colour temperature of the screens `which` picks, or lets it
+    /// follow the page flip under way.
+    fn tint(&mut self, kelvin: u32, which: impl Fn(&Screen) -> bool) {
+        let switching = self
+            .switching_vt
+            .is_some_and(|asked| asked.elapsed() < VT_SWITCH_TIMEOUT);
+        if !self.active || switching {
+            return;
+        }
+        for screen in self.screens.iter_mut().filter(|screen| which(screen)) {
+            if let Some(gamma) = &mut screen.gamma
+                && !screen.frames.hold_gamma()
+            {
+                gamma.set(self.drm.device(), kelvin);
+            }
+        }
     }
 
     /// False while another VT has the session.
@@ -907,14 +1088,28 @@ impl UdevData {
         }
     }
 
-    /// Takes the night light's tint off the screen, for whoever has the
+    /// Takes the night light's tint off the screens, for whoever has the
     /// display next.
     fn reset_gamma(&mut self) {
         if !self.active {
             return;
         }
-        if let Some(gamma) = self.screen.as_mut().and_then(|s| s.gamma.as_mut()) {
-            gamma.reset(self.drm.device());
+        for screen in &mut self.screens {
+            // This cannot wait for a page flip, so a monitor whose flip does
+            // not complete stays tinted rather than holding up the others.
+            if let Some(gamma) = &mut screen.gamma
+                && !screen.frames.is_stuck()
+            {
+                gamma.reset(self.drm.device());
+            }
+        }
+    }
+}
+
+impl Screen {
+    fn turn_off(&self) {
+        if let Err(err) = self.drm_output.with_compositor(|c| c.clear()) {
+            warn!(%err, output = self.output.name(), "failed to turn the monitor off");
         }
     }
 }
@@ -931,7 +1126,7 @@ fn parse_tty_name(name: &str) -> Option<i32> {
     name.trim().strip_prefix("tty")?.parse().ok()
 }
 
-/// Untints the screen when rustwm exits, however `main` returns.
+/// Untints the screens when rustwm exits, however `main` returns.
 ///
 /// `drop` runs before the fields are dropped, so the DRM device is still
 /// open and ours. On an atomic driver Smithay then restores the display

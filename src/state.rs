@@ -1007,6 +1007,11 @@ impl State {
         has_screen && self.space.outputs().any(|o| !self.is_powered_off(o))
     }
 
+    /// Whether the monitor of `output` has stopped showing new frames.
+    pub fn is_stuck(&self, output: &Output) -> bool {
+        matches!(&self.backend, Backend::Udev(udev) if udev.is_stuck(output))
+    }
+
     /// Finds the layer surface with `surface` as its main surface.
     pub fn layer_for_surface(&self, surface: &WlSurface) -> Option<(Output, LayerSurface)> {
         self.space.outputs().find_map(|output| {

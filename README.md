@@ -52,6 +52,6 @@ Copy [resources/config.toml](resources/config.toml) to `~/.config/rustwm/config.
 
 ## Known limitations
 
-- One monitor, the first connected one ([#7](https://github.com/tonsV2/rustwm/issues/7)), and only the primary GPU.
+- Only monitors connected to the primary GPU are used.
 - An app whose minimum size is larger than its slot draws past the slot's edge.
 - X11 apps need `xwayland-satellite`. rustwm sets `_JAVA_AWT_WM_NONREPARENTING=1` for every app in the session, so Java apps fill their window; JetBrains IDEs can run on Wayland with `-Dawt.toolkit.name=WLToolkit` (Help → Edit Custom VM Options).

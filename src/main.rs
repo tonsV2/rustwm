@@ -30,6 +30,7 @@ mod overview;
 mod panel;
 mod reload;
 mod rfkill;
+mod screens;
 mod screenshot;
 mod security;
 mod session;
