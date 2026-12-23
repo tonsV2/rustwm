@@ -169,6 +169,8 @@ pub enum Action {
     /// Move the focused window to another desktop (Super+Shift+1 to
     /// Super+Shift+9).
     MoveToDesktop(Desktop),
+    /// Pin the focused window to every desktop, or unpin it (Super+p).
+    TogglePin,
     /// Group the snapped windows on screen (Super+g).
     Group,
     /// Take the focused window out of its group (Super+Shift+g).
@@ -398,8 +400,8 @@ impl Bindings {
     }
 
     /// What Super plus `key`, with or without Shift, does: snap, close,
-    /// minimize, group, change desktop or start an app. These work the same on the
-    /// desktop and in the overview.
+    /// minimize, pin, group, change desktop or start an app. These work the
+    /// same on the desktop and in the overview.
     fn super_shortcut(&mut self, key: Key, mods: Mods) -> Option<Action> {
         if !mods.logo || mods.alt || mods.ctrl {
             return None;
@@ -479,6 +481,7 @@ fn super_action(key: Key) -> Option<Action> {
     match key {
         Key::Char('q') => Some(Action::Close),
         Key::Char('h') => Some(Action::Minimize),
+        Key::Char('p') => Some(Action::TogglePin),
         Key::Char('g') => Some(Action::Group),
         Key::Char('n') => Some(Action::ToggleNightLight),
         Key::Digit(n) => Desktop::from_number(n).map(Action::SwitchDesktop),
@@ -626,6 +629,7 @@ mod tests {
     const G: u32 = 42;
     const H: u32 = 43;
     const N: u32 = 57;
+    const P: u32 = 33;
     const RETURN: u32 = 36;
     const BACKSPACE: u32 = 22;
     const F2: u32 = 68;
@@ -699,6 +703,7 @@ mod tests {
             (L, Key::Char('l'), logo(), Action::Spawn(App::Lock)),
             (Q, Key::Char('q'), logo(), Action::Close),
             (H, Key::Char('h'), logo(), Action::Minimize),
+            (P, Key::Char('p'), logo(), Action::TogglePin),
             (G, Key::Char('g'), logo(), Action::Group),
             (G, Key::Char('g'), shift_logo, Action::Ungroup),
             (N, Key::Char('n'), logo(), Action::ToggleNightLight),
@@ -1253,6 +1258,7 @@ mod tests {
             (B, Key::Char('b'), Action::Spawn(App::Browser)),
             (Q, Key::Char('q'), Action::Close),
             (H, Key::Char('h'), Action::Minimize),
+            (P, Key::Char('p'), Action::TogglePin),
             (THREE, Key::Digit(3), Action::SwitchDesktop(desktop(3))),
             (G, Key::Char('g'), Action::Group),
             (N, Key::Char('n'), Action::ToggleNightLight),
@@ -1266,6 +1272,10 @@ mod tests {
             Outcome::intercept(Some(Action::Spawn(App::ScreenshotArea)))
         );
         b.key(S, Key::Char('s'), false, super_shift);
+        assert_eq!(
+            b.key(P, Key::Char('p'), true, super_shift),
+            Outcome::forward(None)
+        );
         assert_eq!(
             b.key(S, Key::Char('s'), true, logo()),
             Outcome::forward(None)

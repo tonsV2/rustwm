@@ -5,7 +5,7 @@
 | `src/layout.rs` | Layout geometry and snap rules (no Smithay, unit tested) |
 | `src/focus.rs` | Most-recently-used focus history and Alt+Tab (no Smithay, unit tested) |
 | `src/group.rs` | Window groups: which windows belong together (no Smithay, unit tested), grouping, raising and cycling |
-| `src/desktops.rs` | The nine desktops: which desktop each window is on, and the focus history and stacking order of those not shown (no Smithay, unit tested); switching and moving windows |
+| `src/desktops.rs` | The nine desktops: which desktop each window is on, and the focus history and stacking order of those not shown (no Smithay, unit tested); switching desktop, and moving and pinning windows |
 | `src/minimize.rs` | Minimizing windows with their dialogs, and restoring them when they are focused or picked |
 | `src/keyboard.rs` | Keybinding state machine, including the Super tap (no Smithay, unit tested) |
 | `src/keymap.rs` | Picks the keyboard layout: config, `XKB_DEFAULT_*`, then the system keyboard |

@@ -373,6 +373,11 @@ impl State {
                     self.move_to_desktop(id, desktop);
                 }
             }
+            Action::TogglePin => {
+                if let Some(id) = self.shortcut_window() {
+                    self.toggle_pin(id);
+                }
+            }
             Action::Group => match self.shortcut_window() {
                 Some(id) => {
                     self.bring_forward_in_overview(id);

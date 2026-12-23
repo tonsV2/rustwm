@@ -58,7 +58,7 @@ The log names the socket (`ready; run clients with WAYLAND_DISPLAY=wayland-2`). 
 | `rustwmctl test pointer <x> <y>` | Moves the pointer to a logical position |
 | `rustwmctl test button left\|right\|middle [press\|release\|click]` | A mouse button; `click` is the default |
 | `rustwmctl test scroll <dy>` | Scrolls the wheel vertically, 15 to a notch |
-| `rustwmctl test state` | One line of JSON: `outputs`, `windows` (id, app id, title, minimized, desktop, layout, geometry, output, group, and the name and image sizes of the icon it set for itself), `focus`, `desktop` (the current one), `history` (its windows, most recently used first), `keyboard_focus`, `overview`, `switching`, `locked`, `shortcuts_inhibited` and `pointer` |
+| `rustwmctl test state` | One line of JSON: `outputs`, `windows` (id, app id, title, minimized, desktop, pinned, layout, geometry, output, group, and the name and image sizes of the icon it set for itself), `focus`, `desktop` (the current one), `history` (its windows, most recently used first), `keyboard_focus`, `overview`, `switching`, `locked`, `shortcuts_inhibited` and `pointer` |
 
 Input requests answer `ok`. For example:
 
