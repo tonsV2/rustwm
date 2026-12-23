@@ -7,7 +7,7 @@
 
 use std::{env, fs, path::PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
 use crate::{
@@ -18,7 +18,7 @@ use crate::{
     },
 };
 
-#[derive(Debug, Default, Deserialize, PartialEq)]
+#[derive(Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub output: OutputConfig,
@@ -39,7 +39,7 @@ pub struct Config {
     pub night_light: NightLightConfig,
 }
 
-#[derive(Debug, Default, Deserialize, PartialEq)]
+#[derive(Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct OutputConfig {
     /// Output scale, such as 1.25. Unset means a guess from the monitor's
@@ -47,7 +47,7 @@ pub struct OutputConfig {
     pub scale: Option<f64>,
 }
 
-#[derive(Debug, Deserialize, PartialEq)]
+#[derive(Debug, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct InputConfig {
     /// libinput pointer acceleration speed, from -1.0 (slowest) to 1.0.
@@ -60,7 +60,7 @@ pub struct InputConfig {
     pub click_method: ClickMethod,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum ClickMethod {
     /// One finger is a left click, two a right click, three a middle click.
@@ -84,7 +84,7 @@ impl Default for InputConfig {
 /// The XKB keymap and key repeat. Unset keymap fields come from the
 /// `XKB_DEFAULT_*` variables, or else from the system keyboard set with
 /// `localectl` (see [`crate::keymap`]).
-#[derive(Debug, Deserialize, PartialEq)]
+#[derive(Debug, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct KeyboardConfig {
     /// Comma separated layouts, such as "dk" or "us,dk".
@@ -117,7 +117,7 @@ impl Default for KeyboardConfig {
 }
 
 /// The command each key runs, with `sh -c`. An empty string leaves the key to the focused application.
-#[derive(Debug, Deserialize, PartialEq)]
+#[derive(Debug, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct CommandsConfig {
     pub brightness_up: String,
@@ -194,7 +194,7 @@ impl CommandsConfig {
 }
 
 /// The screenshots rustwm takes itself.
-#[derive(Debug, Default, Deserialize, PartialEq)]
+#[derive(Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct ScreenshotConfig {
     /// Where they are saved; `~` and `$HOME` at the start are the home
@@ -203,7 +203,7 @@ pub struct ScreenshotConfig {
 }
 
 /// The on-screen indicator shown after a brightness or volume key.
-#[derive(Debug, Deserialize, PartialEq)]
+#[derive(Debug, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct OsdConfig {
     /// Off for people who run their own indicator, such as swayosd or wob.
@@ -217,7 +217,7 @@ impl Default for OsdConfig {
 }
 
 /// The notification daemon: an outside layer-shell program, mako by default.
-#[derive(Debug, Deserialize, PartialEq)]
+#[derive(Debug, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct NotificationsConfig {
     /// Started once rustwm is ready, before the panel and autostart, so it owns `org.freedesktop.Notifications` before apps send any. Empty means no daemon.
@@ -233,7 +233,7 @@ impl Default for NotificationsConfig {
 }
 
 /// The battery watcher, which warns through the notification daemon before the battery runs out.
-#[derive(Debug, Deserialize, PartialEq)]
+#[derive(Debug, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct BatteryConfig {
     /// Started right after the notification daemon. Empty means no warnings.
@@ -249,7 +249,7 @@ impl Default for BatteryConfig {
 }
 
 /// The Super tap overview.
-#[derive(Debug, Deserialize, PartialEq)]
+#[derive(Debug, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct OverviewConfig {
     /// The command the overview's search runs for files, with `sh -c` and
@@ -275,7 +275,7 @@ impl Default for OverviewConfig {
 const FILE_SEARCH: &str = "plocate -i -- \"$HOME/\" \"$1\" | grep -v '/\\.' | head -20";
 
 /// The Alt+Tab switcher.
-#[derive(Debug, Deserialize, PartialEq)]
+#[derive(Debug, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct SwitcherConfig {
     /// Wrap the windows onto more rows, shrinking the thumbnails when even
@@ -291,7 +291,7 @@ impl Default for SwitcherConfig {
 }
 
 /// The screen lock's fade to black.
-#[derive(Debug, Deserialize, PartialEq)]
+#[derive(Debug, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct LockConfig {
     /// How long the screen takes to fade to black before an idle timeout
@@ -307,7 +307,7 @@ impl Default for LockConfig {
 }
 
 /// The night light: a warm tint at night, set in the display's gamma table.
-#[derive(Debug, Deserialize, PartialEq)]
+#[derive(Debug, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct NightLightConfig {
     /// Follow the schedule. Off still lets Super+n warm the screen until morning.
@@ -342,7 +342,7 @@ impl Default for NightLightConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum NightLightSchedule {
     /// From `from` to `to` every day.
@@ -377,14 +377,14 @@ impl NightLightConfig {
 }
 
 /// Programs started once the Wayland socket is ready, such as swayidle.
-#[derive(Debug, Default, Deserialize, PartialEq)]
+#[derive(Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct AutostartConfig {
     pub commands: Vec<String>,
 }
 
 /// The status bar: an outside layer-shell program, Waybar by default.
-#[derive(Debug, Deserialize, PartialEq)]
+#[derive(Debug, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct PanelConfig {
     /// Started once rustwm is ready, with `RUSTWM_PANEL_POSITION` and `RUSTWM_PANEL_MODE` set. Empty means no panel.
@@ -415,7 +415,7 @@ impl Default for PanelConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum PanelPosition {
     Top,
@@ -431,7 +431,7 @@ impl PanelPosition {
     }
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum PanelMode {
     /// Off screen until the pointer touches the panel's screen edge; windows keep the whole screen.
@@ -482,7 +482,7 @@ impl Config {
         }
     }
 
-    fn parse(text: &str) -> Result<Self, toml::de::Error> {
+    pub fn parse(text: &str) -> Result<Self, toml::de::Error> {
         let mut config: Self = toml::from_str(text)?;
         // A rate of 0 would divide by zero when timing repeats.
         config.keyboard.repeat_delay = config.keyboard.repeat_delay.max(0);
@@ -490,8 +490,29 @@ impl Config {
         if let Some(problem) = config.night_light.problem() {
             return Err(serde::de::Error::custom(problem));
         }
+        if let Some(key) = non_finite(&toml::from_str(text)?, "") {
+            return Err(serde::de::Error::custom(format!(
+                "{key} must be a number, not nan or inf"
+            )));
+        }
         Ok(config)
     }
+}
+
+/// The dotted key of the first `nan` or `inf` under `table`.
+fn non_finite(table: &toml::Table, prefix: &str) -> Option<String> {
+    table.iter().find_map(|(name, value)| {
+        let key = if prefix.is_empty() {
+            name.clone()
+        } else {
+            format!("{prefix}.{name}")
+        };
+        match value {
+            toml::Value::Float(float) if !float.is_finite() => Some(key),
+            toml::Value::Table(child) => non_finite(child, &key),
+            _ => None,
+        }
+    })
 }
 
 pub fn path() -> Option<PathBuf> {

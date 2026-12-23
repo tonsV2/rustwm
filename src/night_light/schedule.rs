@@ -5,7 +5,7 @@
 //! need no special handling.
 
 use chrono::{DateTime, TimeDelta, TimeZone, Timelike, Utc};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::sun;
 use crate::config::{NightLightConfig, NightLightSchedule};
@@ -19,10 +19,16 @@ const NIGHT_ELEVATION: f64 = -6.0;
 const MORNING_HORIZON: i64 = 2 * 1440;
 
 /// A time of day in the config, written "HH:MM".
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(try_from = "String")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct TimeOfDay {
     minutes: u16,
+}
+
+impl From<TimeOfDay> for String {
+    fn from(time: TimeOfDay) -> Self {
+        format!("{:02}:{:02}", time.minutes / 60, time.minutes % 60)
+    }
 }
 
 impl TimeOfDay {

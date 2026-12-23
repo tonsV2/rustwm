@@ -44,6 +44,20 @@ Settings live in `~/.config/rustwm/config.toml`. Copy [resources/config.toml](..
 
 The sunset schedule needs no network or location service: the sun's position is worked out from the clock and `latitude` and `longitude`. The screen starts warming when the sun is 3° above the horizon and is fully warm once it is 6° below, and the same in reverse in the morning. Without a location it falls back to `from` and `to`, with a warning in the log. Near the poles in summer or winter the night light stays off or on all day.
 
+## From the command line
+
+`rustwm` with arguments changes `config.toml` instead of starting the compositor, for scripts and settings programs:
+
+| Command | What it does |
+| --- | --- |
+| `rustwm config get` | Prints every setting as `section.key = value`, marked `# set` when the file sets it and `# default` otherwise |
+| `rustwm config get --json` | The same as JSON: `{"settings": {...}, "in_file": ["input.natural_scroll", ...]}`. `settings` has every key with its effective value (`null` for an unset `output.scale` or keyboard field); `in_file` lists the keys the file sets, so a program can tell "automatic" from a value that happens to equal the default |
+| `rustwm config set <key> <value>` | Sets `<key>`, written as in the table above (`input.natural_scroll`, `keyboard.layout`), to `<value>`, a TOML value: `true`, `1.25`, `"us"` (strings need the quotes, so in a shell `'"us"'`) |
+| `rustwm config unset <key>` | Removes the key, so it goes back to its default |
+| `rustwm config path` | Prints where `config.toml` is |
+
+`set` and `unset` change only the value they are given: comments, blank lines, the order of keys and settings the command knows nothing about stay as they were, whether the file uses `[input]` tables, dotted keys (`input.natural_scroll = true`) or inline tables (`input = { natural_scroll = true }`). A missing section, file or directory is created. In `[section]` tables the comment lines above a removed key stay; a table left empty goes too, unless it holds a comment or comment lines follow its header. A file with `\r\n` line endings keeps them. The result is checked as rustwm checks the file when it loads it, so a typo in a key, a wrong type or an out of range value (such as `night_light.temperature = 500`) is printed and the file is not touched. The new file replaces the old one in one step (it is written next to it and renamed over it), so rustwm applies it at once and never reads half a file; a read-only `config.toml` is refused. A symlinked `config.toml` has its target replaced, but rustwm only notices that change when the target is in the same directory.
+
 Commands run with `sh -c`, so quoting, `&&` and `$HOME` work as in a terminal. An empty command (`""`) passes the key on to the focused application.
 
 `resources/rustwm-volume` scales every channel of the default speaker by the same factor, so a left/right balance set in the sound settings survives the volume keys (`wpctl set-volume` would set all channels to one level). It stops one step above silence and mutes there instead, since at 0% the balance is lost. `rustwm-session` puts the directory holding it on `PATH`.

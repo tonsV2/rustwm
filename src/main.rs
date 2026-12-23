@@ -3,6 +3,7 @@ mod bell;
 mod capture;
 mod commands;
 mod config;
+mod config_edit;
 mod control;
 mod cursor;
 mod desktops;
@@ -39,7 +40,7 @@ mod window;
 mod winit;
 mod xwayland;
 
-use std::io::IsTerminal;
+use std::{io::IsTerminal, process::ExitCode};
 
 use anyhow::Context;
 use smithay::reexports::{
@@ -54,7 +55,65 @@ use tracing_subscriber::EnvFilter;
 
 use crate::state::{Backend, BackendKind, State};
 
-fn main() -> anyhow::Result<()> {
+const USAGE: &str = "\
+usage: rustwm                           start the compositor
+       rustwm config get [--json]       print every setting
+       rustwm config set <key> <value>  change a setting, e.g. input.natural_scroll true
+       rustwm config unset <key>        put a setting back to its default
+       rustwm config path               print where config.toml is";
+
+fn main() -> anyhow::Result<ExitCode> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if !args.is_empty() {
+        return Ok(run_command(&args));
+    }
+    run_compositor()?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Runs a `rustwm config` command; anything else prints the usage.
+fn run_command(args: &[String]) -> ExitCode {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let result = match args.as_slice() {
+        ["-h" | "--help"] => {
+            println!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        ["config", "get"] => config_get(false),
+        ["config", "get", "--json"] => config_get(true),
+        ["config", "set", key, value] => config_edit::config_path().and_then(|path| {
+            config_edit::edit_file(&path, |text| config_edit::set(text, key, value))
+        }),
+        ["config", "unset", key] => config_edit::config_path()
+            .and_then(|path| config_edit::edit_file(&path, |text| config_edit::unset(text, key))),
+        ["config", "path"] => config_edit::config_path().map(|path| println!("{}", path.display())),
+        _ => {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("rustwm config: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn config_get(json: bool) -> Result<(), String> {
+    let path = config_edit::config_path()?;
+    let settings = config_edit::settings(&config_edit::read(&path)?)?;
+    if json {
+        let text = serde_json::to_string_pretty(&settings).map_err(|err| err.to_string())?;
+        println!("{text}");
+    } else {
+        print!("{}", config_edit::settings_text(&settings)?);
+    }
+    Ok(())
+}
+
+fn run_compositor() -> anyhow::Result<()> {
     // Logs go to stderr so they can be captured apart from anything a
     // backend prints on stdout.
     tracing_subscriber::fmt()

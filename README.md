@@ -39,7 +39,7 @@ The brightness and volume keys work too; the volume keys keep your left/right ba
 
 ## Configuration
 
-Copy [resources/config.toml](resources/config.toml) to `~/.config/rustwm/config.toml`. Saving it applies the change right away. See [docs/configuration.md](docs/configuration.md) for every setting.
+Copy [resources/config.toml](resources/config.toml) to `~/.config/rustwm/config.toml`. Saving it applies the change right away; `rustwm config set input.natural_scroll true` changes a setting from the command line. See [docs/configuration.md](docs/configuration.md) for every setting.
 
 ## More
 

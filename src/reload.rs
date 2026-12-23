@@ -18,6 +18,11 @@ use crate::{
     udev,
 };
 
+/// A save in place ends with `CLOSE_WRITE`, and a save by renaming a new
+/// file over the old one (as editors and `rustwm config set` do) with
+/// `MOVED_TO`.
+const WATCH_MASK: WatchMask = WatchMask::CLOSE_WRITE.union(WatchMask::MOVED_TO);
+
 impl State {
     pub fn watch_config(&mut self) {
         if let Err(err) = self.try_watch_config() {
@@ -34,9 +39,7 @@ impl State {
         };
         fs::create_dir_all(dir)?;
         let mut inotify = Inotify::init()?;
-        inotify
-            .watches()
-            .add(dir, WatchMask::CLOSE_WRITE | WatchMask::MOVED_TO)?;
+        inotify.watches().add(dir, WATCH_MASK)?;
         let fd = inotify.as_fd().try_clone_to_owned()?;
         let name = name.to_owned();
         let mut buffer = [0; 4096];
@@ -142,5 +145,46 @@ impl State {
         }
         layer_map_for_output(output).arrange();
         self.relayout_output(output);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use inotify::EventMask;
+
+    use super::*;
+    use crate::config_edit;
+
+    /// `rustwm config set` replaces the file by renaming; the watcher must
+    /// see that as a change to `config.toml`.
+    #[test]
+    fn config_set_is_seen_by_the_watcher() {
+        let dir = std::env::temp_dir().join(format!("rustwm-watch-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        fs::write(&path, "[osd]\nenabled = true\n").unwrap();
+
+        let mut inotify = Inotify::init().unwrap();
+        inotify.watches().add(&dir, WATCH_MASK).unwrap();
+        config_edit::edit_file(&path, |text| config_edit::set(text, "osd.enabled", "false"))
+            .unwrap();
+
+        let mut buffer = [0; 4096];
+        let events: Vec<(String, EventMask)> = inotify
+            .read_events(&mut buffer)
+            .unwrap()
+            .map(|event| {
+                let name = event.name.map(|name| name.to_string_lossy().into_owned());
+                (name.unwrap_or_default(), event.mask)
+            })
+            .collect();
+        let config: Vec<&EventMask> = events
+            .iter()
+            .filter(|(name, _)| name == "config.toml")
+            .map(|(_, mask)| mask)
+            .collect();
+        assert_eq!(config, [&EventMask::MOVED_TO], "{events:?}");
+        fs::remove_dir_all(dir).unwrap();
     }
 }
