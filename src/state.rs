@@ -562,7 +562,7 @@ impl State {
     }
 
     /// Moves the windows back to `output` that were on its monitor when it
-    /// was disconnected, with the dialogs they opened since.
+    /// was disconnected. Dialogs go where the window they belong to goes.
     fn take_back_windows(&mut self, output: &Output, identity: &Identity) {
         let Some(remembered) = self.reconnects.claim(&output.name(), identity) else {
             return;
@@ -572,12 +572,9 @@ impl State {
             .iter()
             .filter(|w| &w.output != output)
             .map(|w| w.id)
-            .filter(|id| {
-                remembered.contains(id)
-                    || self
-                        .ancestors_of(*id)
-                        .iter()
-                        .any(|ancestor| remembered.contains(ancestor))
+            .filter(|&id| {
+                let ancestors = self.ancestors_of(id);
+                remembered.contains(ancestors.last().unwrap_or(&id))
             })
             .collect();
         info!(
