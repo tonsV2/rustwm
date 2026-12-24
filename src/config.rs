@@ -39,14 +39,28 @@ pub struct Config {
     pub night_light: NightLightConfig,
 }
 
-#[derive(Debug, Default, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct OutputConfig {
     /// Output scale, such as 1.25. Unset means a guess from the monitor's
     /// pixel density.
     pub scale: Option<f64>,
+    /// How long after a monitor is disconnected its windows still go back to
+    /// it when it returns; 0 leaves them where they went.
+    pub reconnect_wait_ms: u64,
     /// Settings of single monitors, by connector name, such as `DP-1`.
     pub monitor: BTreeMap<String, MonitorConfig>,
+}
+
+impl Default for OutputConfig {
+    fn default() -> Self {
+        Self {
+            scale: None,
+            // Docks and monitors waking up often take 3 to 8 seconds.
+            reconnect_wait_ms: 10_000,
+            monitor: BTreeMap::new(),
+        }
+    }
 }
 
 impl OutputConfig {
@@ -649,6 +663,14 @@ mod tests {
             let text = format!("[output.monitor.DP-1]\n{bad}\n");
             assert!(Config::parse(&text).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_wait_for_a_monitor_to_return() {
+        let wait = |text| Config::parse(text).unwrap().output.reconnect_wait_ms;
+        assert_eq!(wait("[output]\nscale = 1.25\n"), 10_000);
+        assert_eq!(wait("[output]\nreconnect_wait_ms = 0\n"), 0);
+        assert!(Config::parse("[output]\nreconnect_wait_ms = -1\n").is_err());
     }
 
     #[test]

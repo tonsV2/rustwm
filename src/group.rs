@@ -117,7 +117,13 @@ impl State {
             .collect();
         match self.groups.group(&windows) {
             Some(group) => {
-                let members: Vec<u64> = self.groups.members(group).iter().map(|w| w.0).collect();
+                let windows = self.groups.members(group);
+                // A group made while a monitor is away stays whole where it
+                // was made.
+                for &window in windows {
+                    self.reconnects.forget_window(window);
+                }
+                let members: Vec<u64> = windows.iter().map(|w| w.0).collect();
                 info!(?group, ?members, "windows grouped");
             }
             None => info!("fewer than two snapped windows to group on screen; nothing grouped"),

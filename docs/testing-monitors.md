@@ -24,7 +24,9 @@ With one monitor first, then with all of them:
 
 - [ ] Every monitor lights up, at its own resolution and a readable scale.
 - [ ] The pointer crosses between them and looks right on each. `Super+Return` opens a terminal on the one with the pointer.
-- [ ] Unplug a monitor: the other goes on without a pause and gets its windows. Plug it in again: it lights up, empty.
+- [ ] Unplug a monitor: the other goes on without a pause and gets its windows. Plug it in again after more than 10 seconds: it lights up, empty.
+- [ ] Unplug a monitor with windows on it and plug it in again within 10 seconds: they go back to it. The same with a dock, also when its monitors come back under other connector names in the log (`output added`), and across a suspend.
+- [ ] With `wlopm --off '*'`, leave the screens off for some minutes, then move the mouse: every window is on the monitor it was on. `monitor returned` in the log says whether one had disconnected in its sleep.
 - [ ] `Super+n` tints and untints all of them.
 - [ ] `wlopm --off '*'` in a terminal turns all off, and moving the mouse turns them on again.
 - [ ] `Super+l`: no window is visible on any of them, and your password unlocks.

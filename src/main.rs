@@ -31,6 +31,7 @@ mod output_layout;
 mod outputs;
 mod overview;
 mod panel;
+mod reconnect;
 mod reload;
 mod rfkill;
 mod screens;
