@@ -93,6 +93,9 @@ impl State {
                 &self.config.output,
             );
             self.apply_output_layout(&[]);
+            if self.config.output.reconnect_wait_ms == 0 {
+                self.reconnects.clear();
+            }
         }
         if old.panel.command != self.config.panel.command
             || old.panel.position != self.config.panel.position
