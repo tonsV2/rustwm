@@ -364,6 +364,9 @@ impl State {
             }
             Action::ScreenshotOverlay { area } => self.open_screenshot_overlay(area),
             Action::ScreenshotConfirm => self.screenshot_overlay_confirm(),
+            Action::ScreenshotMove { direction, far } => {
+                self.screenshot_overlay_move(direction, far);
+            }
             Action::ScreenshotCancel => self.screenshot_overlay_cancel(),
             Action::Spawn(app) => {
                 // As if the overview had not been open.

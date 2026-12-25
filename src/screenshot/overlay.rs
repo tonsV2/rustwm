@@ -34,7 +34,7 @@ use super::{
 use crate::{
     capture::{self, Subject},
     focus::WindowId,
-    layout::Rect,
+    layout::{Direction, Rect},
     overview::BTN_LEFT,
     state::State,
     switcher::{SwitcherElement, image_src, load_font},
@@ -359,6 +359,10 @@ impl State {
 
     pub fn screenshot_overlay_confirm(&mut self) {
         self.screenshot_overlay_input(|machine| machine.confirm());
+    }
+
+    pub fn screenshot_overlay_move(&mut self, direction: Direction, far: bool) {
+        self.screenshot_overlay_input(|machine| machine.nudge(direction, far));
     }
 
     pub fn screenshot_overlay_cancel(&mut self) {

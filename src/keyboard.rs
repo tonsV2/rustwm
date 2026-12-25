@@ -158,6 +158,12 @@ pub enum Action {
     },
     /// Save what the screenshot overlay has selected (Return, Space).
     ScreenshotConfirm,
+    /// Move the selected area in the screenshot overlay (arrow keys), in
+    /// bigger steps with Shift.
+    ScreenshotMove {
+        direction: Direction,
+        far: bool,
+    },
     /// Close the screenshot overlay without a picture (Escape).
     ScreenshotCancel,
     /// Start an application with a Super shortcut.
@@ -232,7 +238,10 @@ impl Action {
     pub fn repeats(self) -> bool {
         match self {
             Action::Run(command) => command.repeats(),
-            Action::OverviewMove(_) | Action::OverviewEdit(_) | Action::OverviewType => true,
+            Action::OverviewMove(_)
+            | Action::OverviewEdit(_)
+            | Action::OverviewType
+            | Action::ScreenshotMove { .. } => true,
             _ => false,
         }
     }
@@ -637,7 +646,8 @@ fn dialog_action(key: Key, mods: Mods) -> Option<Action> {
 }
 
 /// What a key does while the screenshot overlay takes the keys: Return and
-/// Space save the selection and Escape cancels. As everywhere,
+/// Space save the selection, the arrow keys move the area and Escape
+/// cancels. As everywhere,
 /// `Ctrl+Alt+Backspace` quits at once, and the virtual terminal, brightness
 /// and volume keys work. Everything else does nothing.
 fn screenshot_action(key: Key, mods: Mods) -> Option<Action> {
@@ -647,6 +657,10 @@ fn screenshot_action(key: Key, mods: Mods) -> Option<Action> {
         Key::Command(command) => Some(Action::Run(command)),
         _ if mods.ctrl || mods.alt || mods.logo => None,
         Key::Return | Key::Space => Some(Action::ScreenshotConfirm),
+        Key::Arrow(direction) => Some(Action::ScreenshotMove {
+            direction,
+            far: mods.shift,
+        }),
         Key::Escape => Some(Action::ScreenshotCancel),
         _ => None,
     }
@@ -2064,6 +2078,30 @@ mod tests {
                 "{key:?} {mods:?}"
             );
             assert_eq!(b.key(keycode, key, false, mods), Outcome::intercept(None));
+        }
+    }
+
+    #[test]
+    fn the_arrow_keys_move_the_screenshot_area() {
+        let mut b = screenshot();
+        for (mods, far) in [(none(), false), (shift(), true)] {
+            let action = Action::ScreenshotMove {
+                direction: Direction::Left,
+                far,
+            };
+            assert_eq!(
+                b.key(LEFT, Key::Arrow(Direction::Left), true, mods),
+                Outcome::intercept(Some(action))
+            );
+            assert!(action.repeats());
+            b.key(LEFT, Key::Arrow(Direction::Left), false, mods);
+        }
+        for mods in [ctrl(), alt(), logo()] {
+            assert_eq!(
+                b.key(LEFT, Key::Arrow(Direction::Left), true, mods),
+                Outcome::intercept(None)
+            );
+            b.key(LEFT, Key::Arrow(Direction::Left), false, mods);
         }
     }
 
