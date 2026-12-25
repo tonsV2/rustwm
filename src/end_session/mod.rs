@@ -71,7 +71,7 @@ const WAKE_GRACE: Duration = Duration::from_secs(2);
 /// The most applications listed by name; the rest are counted.
 const MAX_ROWS: usize = 5;
 /// The dimming over the desktop behind the dialog.
-const DIM: [f32; 4] = [0.0, 0.0, 0.0, 0.5];
+pub(crate) const DIM: [f32; 4] = [0.0, 0.0, 0.0, 0.5];
 
 /// A key the dialog takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

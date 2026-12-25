@@ -195,6 +195,7 @@ impl State {
         self.close_overview();
         self.end_session_interrupted(crate::end_session::Interruption::Locked);
         self.cancel_screenshot_overlay();
+        self.cancel_share_picker();
         // A popup menu or a held mouse button must not keep input flowing
         // to a window.
         self.release_grabs();

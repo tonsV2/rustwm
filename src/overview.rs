@@ -121,6 +121,7 @@ const CLOSE_BACKGROUND: [f32; 4] = [0.22, 0.22, 0.24, 0.95];
 
 /// Linux input event codes for the mouse buttons the overview tells apart.
 pub const BTN_LEFT: u32 = 0x110;
+pub const BTN_RIGHT: u32 = 0x111;
 const BTN_MIDDLE: u32 = 0x112;
 
 /// The overview in `rustwmctl test state`.
@@ -591,7 +592,11 @@ impl State {
     }
 
     pub fn open_overview(&mut self) {
-        if self.overview.open || self.is_locked() || self.end_session.is_modal() {
+        if self.overview.open
+            || self.is_locked()
+            || self.end_session.is_modal()
+            || self.share_picker_open()
+        {
             return;
         }
         let Some(output) = self.active_output() else {
@@ -812,8 +817,8 @@ impl State {
         // overview covers it in turn, so the corner can close that.
         let covers_corner = |w: &ManagedWindow| w.fullscreen && w.on_screen() && w.output == output;
         let fullscreen = !self.overview.open && self.windows.iter().any(covers_corner);
-        // The dialog and the screenshot overlay hold the corner back too. The
-        // visit was still used up above, so the corner does not fire the
+        // The dialog, the screenshot overlay and the share picker hold the
+        // corner back too. The visit was still used up above, so the corner does not fire the
         // moment they close.
         if !self.config.overview.hot_corner
             || button_held
@@ -821,6 +826,7 @@ impl State {
             || self.is_locked()
             || self.end_session.is_modal()
             || self.screenshot_overlay_open()
+            || self.share_picker_open()
         {
             return;
         }

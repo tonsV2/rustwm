@@ -93,6 +93,7 @@ use crate::{
     panel::Panel,
     screenshot::Screenshots,
     session::ChildEnv,
+    share_picker::SharePicker,
     switcher::Switcher,
     udev::UdevData,
     window::ManagedWindow,
@@ -289,6 +290,8 @@ pub struct State {
     pub logind: Logind,
     /// Saves screenshots to files, and the overlay to select an area.
     pub screenshots: Screenshots,
+    /// The picker of what to share, while an app asks.
+    pub share_picker: Option<SharePicker>,
 }
 
 impl State {
@@ -452,6 +455,7 @@ impl State {
             end_session: EndSession::new(hosted),
             logind,
             screenshots,
+            share_picker: None,
         })
     }
 
@@ -920,7 +924,7 @@ impl State {
     /// layers, then windows, then bottom and background layers. While
     /// locked, only the lock screen is there; while the overview is open,
     /// only the overlay and top layers, such as the panel; while the
-    /// screenshot overlay is, nothing.
+    /// screenshot overlay or the share picker is, nothing.
     pub fn surface_under(
         &self,
         pos: Point<f64, Logical>,
@@ -937,7 +941,7 @@ impl State {
         if self.end_session.is_modal() || self.end_session.covers(pos) {
             return None;
         }
-        if self.screenshot_overlay_open() {
+        if self.screenshot_overlay_open() || self.share_picker_open() {
             return None;
         }
         let layers = layer_map_for_output(output);
