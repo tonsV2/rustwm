@@ -59,6 +59,7 @@ The log names the socket (`ready; run clients with WAYLAND_DISPLAY=wayland-2`). 
 | `rustwmctl test pointer <x> <y>` | Moves the pointer to a logical position |
 | `rustwmctl test button left\|right\|middle [press\|release\|click]` | A mouse button; `click` is the default |
 | `rustwmctl test scroll <dy>` | Scrolls the wheel vertically, 15 to a notch |
+| `rustwmctl test swipe <fingers> <dx> <dy>` | A whole touchpad swipe, right and down being positive; one with three fingers counts from a distance of 100 |
 | `rustwmctl test output add <width>x<height>[@<scale>]` | Plugs in a monitor, under the first free name |
 | `rustwmctl test output remove <name>` | Unplugs a monitor |
 | `rustwmctl test state` | One line of JSON: `outputs`, `windows` (id, app id, title, minimized, desktop, pinned, layout, geometry, output, group, and the name and image sizes of the icon it set for itself), `focus`, `desktop` (the current one), `history` (its windows, most recently used first), `keyboard_focus`, `overview` (with the desktops shown and the highlighted one while it is zoomed out to them), `switching`, `locked`, `screenshot` (the overlay's mode, selected area and pointer toggle while it is open), `shortcuts_inhibited` and `pointer` |

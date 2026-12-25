@@ -40,6 +40,7 @@ use crate::{
     overview::OverviewState,
     screenshot::OverlayState,
     state::{BackendKind, State},
+    swipe::SwipeInput,
     window::WindowState,
 };
 
@@ -177,6 +178,11 @@ impl State {
                 }
             }
             TestRequest::Scroll { dy } => self.inject_scroll(dy),
+            TestRequest::Swipe { fingers, dx, dy } => {
+                self.inject_swipe(SwipeInput::Begin { fingers });
+                self.inject_swipe(SwipeInput::Update { dx, dy });
+                self.inject_swipe(SwipeInput::End);
+            }
             TestRequest::OutputAdd(spec) => {
                 if let Err(err) = headless::add_output(self, spec) {
                     return format!("{ERROR_PREFIX}{err:#}");

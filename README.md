@@ -26,6 +26,7 @@ Log out and pick "rustwm" from the gear menu on the login screen. Run `make && s
 | `Super+g` / `Super+Shift+g` | Group the snapped windows on screen / take the focused window out of its group |
 | `Super+Tab` / `Super+Shift+Tab` | Next / previous window in the group |
 | `Ctrl+Super+Left` / `Ctrl+Super+Right` | Show the previous / next desktop |
+| Three-finger swipe left / right / up / down | Next desktop / previous desktop / open the overview / close it |
 | `Super+1` … `Super+9` / `Super+Shift+1` … `Super+Shift+9` | Show desktop 1 to 9 / move the window to that desktop |
 | `Super+p` | Pin the window to every desktop, or unpin it |
 | `Super+Return` / `Super+f` / `Super+b` | Terminal / file manager / browser |

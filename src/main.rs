@@ -34,6 +34,7 @@ mod screenshot;
 mod security;
 mod session;
 mod state;
+mod swipe;
 mod switcher;
 mod system;
 mod udev;

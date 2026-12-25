@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const USAGE: &str = "usage: rustwmctl night-light toggle|status | test key <key> [press|release|tap] | test pointer <x> <y> | test button left|right|middle [press|release|click] | test scroll <dy> | test output add <width>x<height>[@<scale>] | test output remove <name> | test state";
+pub const USAGE: &str = "usage: rustwmctl night-light toggle|status | test key <key> [press|release|tap] | test pointer <x> <y> | test button left|right|middle [press|release|click] | test scroll <dy> | test swipe <fingers> <dx> <dy> | test output add <width>x<height>[@<scale>] | test output remove <name> | test state";
 /// Replies that start with this are errors.
 pub const ERROR_PREFIX: &str = "error: ";
 
@@ -36,6 +36,8 @@ pub enum TestRequest {
     Button { button: u32, action: Press },
     /// Vertical wheel scroll in logical pixels, 15 to a notch.
     Scroll { dy: f64 },
+    /// A whole touchpad swipe, in libinput's unaccelerated units.
+    Swipe { fingers: u32, dx: f64, dy: f64 },
     /// Connects a monitor.
     OutputAdd(OutputSpec),
     /// Disconnects the monitor with this name.
@@ -114,6 +116,13 @@ fn parse_test(words: &[&str]) -> Result<TestRequest, String> {
             action: parse_press(action, "click")?,
         }),
         ["scroll", dy] => Ok(TestRequest::Scroll {
+            dy: parse_number(dy)?,
+        }),
+        ["swipe", fingers, dx, dy] => Ok(TestRequest::Swipe {
+            fingers: fingers
+                .parse()
+                .map_err(|err| format!("bad finger count {fingers:?}: {err}"))?,
+            dx: parse_number(dx)?,
             dy: parse_number(dy)?,
         }),
         ["output", "add", spec] => OutputSpec::parse(spec).map(TestRequest::OutputAdd),
@@ -331,6 +340,14 @@ mod tests {
         );
         assert_eq!(test("test scroll -15"), TestRequest::Scroll { dy: -15.0 });
         assert_eq!(
+            test("test swipe 3 -150 0.5"),
+            TestRequest::Swipe {
+                fingers: 3,
+                dx: -150.0,
+                dy: 0.5
+            }
+        );
+        assert_eq!(
             test("test output add 2560x1440@1.5"),
             TestRequest::OutputAdd(OutputSpec {
                 width: 2560,
@@ -359,6 +376,9 @@ mod tests {
             "test pointer 1",
             "test pointer 1 nan",
             "test scroll",
+            "test swipe 3 -150",
+            "test swipe -3 -150 0",
+            "test swipe 3 -150 inf",
             "test output",
             "test output add",
             "test output add 1280",
