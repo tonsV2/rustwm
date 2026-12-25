@@ -5,11 +5,11 @@ use crate::{desktops::Desktop, keyboard::Action, layout::Direction};
 
 pub const FINGERS: u32 = 3;
 
-/// How far the fingers move before a swipe counts, in libinput's
-/// unaccelerated units, which do not depend on the touchpad's resolution,
-/// the finger speed or `input.pointer_speed`. Short enough for a flick,
-/// since speed is not looked at, and well above the jitter of resting
-/// fingers.
+/// How far the fingers move before a swipe counts: about 9.5 mm. libinput's
+/// unaccelerated units are 1000 dpi slowed down by its touchpad factor, 10.5
+/// to a millimetre, whatever the touchpad's resolution and the finger speed.
+/// Short enough for a flick, since speed is not looked at, and well above
+/// the jitter of resting fingers.
 pub const DISTANCE: f64 = 100.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
