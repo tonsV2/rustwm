@@ -691,6 +691,7 @@ impl State {
                 places,
                 screen: None,
                 thumb: panel.thumb_box(slot),
+                clip: None,
             };
             elements.extend(entry_thumbnails(
                 renderer,
@@ -716,6 +717,36 @@ pub(crate) struct Thumbnail {
     pub(crate) screen: Option<Rectangle<i32, Logical>>,
     /// The box to fit it into.
     pub(crate) thumb: Rectangle<i32, Logical>,
+    /// The part of the box to draw; all of it without one.
+    pub(crate) clip: Option<Rectangle<i32, Logical>>,
+}
+
+impl Thumbnail {
+    /// What to cut the windows to when they are fitted into `area`, with
+    /// `origin` as in [`entry_thumbnails`]; `None` when nothing shows.
+    pub(crate) fn crop(
+        &self,
+        area: Rectangle<f64, Logical>,
+        origin: Point<i32, Physical>,
+        scale: f64,
+    ) -> Option<Rectangle<i32, Physical>> {
+        let crop = Rectangle::new(
+            (origin.to_f64() + area.loc.to_physical(scale)).to_i32_round(),
+            area.size.to_physical(scale).to_i32_round(),
+        );
+        let Some(clip) = self.clip else {
+            return Some(crop);
+        };
+        // Rounded by its corners, so that it ends on the same pixel as what
+        // is beside it starts.
+        let corner = |corner: Point<i32, Logical>| {
+            (origin.to_f64() + corner.to_f64().to_physical(scale)).to_i32_round()
+        };
+        crop.intersection(Rectangle::from_extremities(
+            corner(clip.loc),
+            corner(clip.loc + clip.size),
+        ))
+    }
 }
 
 /// The live thumbnails of an Alt+Tab entry or overview tile, front to back,
@@ -742,6 +773,7 @@ pub(crate) fn entry_thumbnails(
         places,
         screen,
         thumb,
+        clip: _,
     } = thumbnail;
     let scale = output.current_scale().fractional_scale();
     let find = |id: WindowId| windows.iter().find(|w| w.id == id);
@@ -772,10 +804,9 @@ pub(crate) fn entry_thumbnails(
             (area, factor, Some(screen.loc))
         }
     };
-    let crop = Rectangle::new(
-        (origin.to_f64() + area.loc.to_physical(scale)).to_i32_round(),
-        area.size.to_physical(scale).to_i32_round(),
-    );
+    let Some(crop) = thumbnail.crop(area, origin, scale) else {
+        return elements;
+    };
     for &(id, place) in places {
         let Some(window) = find(id) else {
             continue;

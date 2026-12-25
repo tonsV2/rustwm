@@ -287,6 +287,23 @@ struct Edge {
     strip: Rectangle<i32, Logical>,
 }
 
+impl Edge {
+    /// The windows of the desktop at `places` on `screen`, cut to the strip
+    /// so they do not cover a panel at that side.
+    fn thumbnail(
+        &self,
+        places: Vec<(WindowId, Option<Point<i32, Logical>>)>,
+        screen: Option<Rectangle<i32, Logical>>,
+    ) -> Thumbnail {
+        Thumbnail {
+            places,
+            screen,
+            thumb: self.picture,
+            clip: Some(self.strip),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 struct Placed {
     /// The whole tile, which the highlight and the pointer use.
@@ -1194,11 +1211,10 @@ impl State {
         // The neighbours' part on this output only: all outputs together
         // would show another monitor's windows at the side.
         let output_screen = self.space.output_geometry(output);
-        let edges = scene.edges.iter().map(|edge| Thumbnail {
-            places: self.desktop_places(edge.desktop),
-            screen: output_screen,
-            thumb: edge.picture,
-        });
+        let edges = scene
+            .edges
+            .iter()
+            .map(|edge| edge.thumbnail(self.desktop_places(edge.desktop), output_screen));
         let thumbnails: Vec<Thumbnail> = scene
             .items
             .iter()
@@ -1207,11 +1223,13 @@ impl State {
                     places: self.thumbnail_places(&entry.windows),
                     screen: None,
                     thumb: *thumb,
+                    clip: None,
                 }),
                 Item::Desktop { desktop, thumb } => Some(Thumbnail {
                     places: self.desktop_places(*desktop),
                     screen: desktop_screen,
                     thumb: *thumb,
+                    clip: None,
                 }),
                 _ => None,
             })
@@ -2257,6 +2275,40 @@ mod tests {
         assert_eq!(left.picture.loc.x + width, EDGE_WIDTH);
         assert_eq!(right.strip.loc.x + right.strip.size.w, 1920);
         assert_eq!(right.picture.loc.x, 1920 - EDGE_WIDTH);
+    }
+
+    #[test]
+    fn an_edge_stays_clear_of_a_panel_at_its_side() {
+        let screen: Size<i32, Logical> = (1920, 1080).into();
+        let neighbours = (Some(desktop(1)), Some(desktop(3)));
+        for (panel_left, panel_right) in [(60, 0), (0, 60), (0, 0)] {
+            let area = Rectangle::new(
+                (panel_left, 0).into(),
+                (screen.w - panel_left - panel_right, screen.h).into(),
+            );
+            let edges = desktop_edges(area, content_area(area), screen, neighbours);
+            for scale in [1.0, 1.25, 1.5] {
+                let crops: Vec<_> = edges
+                    .iter()
+                    .map(|edge| {
+                        let thumbnail = edge.thumbnail(Vec::new(), None);
+                        let crop = thumbnail
+                            .crop(edge.picture.to_f64(), Point::default(), scale)
+                            .unwrap();
+                        (crop.loc.x, crop.loc.x + crop.size.w)
+                    })
+                    .collect();
+                let pixels = |x: i32| (x as f64 * scale).round() as i32;
+                let (left, right) = (panel_left, screen.w - panel_right);
+                assert_eq!(
+                    crops,
+                    [
+                        (pixels(left), pixels(left + EDGE_WIDTH)),
+                        (pixels(right - EDGE_WIDTH), pixels(right)),
+                    ]
+                );
+            }
+        }
     }
 
     #[test]
