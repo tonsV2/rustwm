@@ -166,7 +166,8 @@ pub enum Action {
     Close,
     /// Minimize the focused window (Super+h).
     Minimize,
-    /// Show another desktop (Super+1 to Super+9).
+    /// Show another desktop (Super+1 to Super+9, Ctrl+Super+Left and
+    /// Ctrl+Super+Right).
     SwitchDesktop(Desktop),
     /// Move the focused window to another desktop (Super+Shift+1 to
     /// Super+Shift+9).
@@ -303,6 +304,9 @@ pub struct Bindings {
     /// Whether the overview is zoomed out to all desktops. The caller sets
     /// this before each key; the digits then pick a desktop.
     pub overview_desktops: bool,
+    /// The desktop shown. The caller sets this before each key;
+    /// Ctrl+Super+Left and Ctrl+Super+Right go to the ones next to it.
+    pub desktop: Desktop,
     /// Whether a menu of the panel, open in front of the overview, has the
     /// keyboard. The caller sets this before each key. While it does, keys
     /// go to the menu instead of the overview, except the ones in
@@ -385,6 +389,18 @@ impl Bindings {
         self.super_tap = false;
         if self.overview && self.overview_menu {
             return self.consume(keycode, menu_action(key, mods));
+        }
+        let ctrl_super = mods.ctrl && mods.logo && !mods.alt && !mods.shift;
+        if ctrl_super && let Key::Arrow(direction @ (Direction::Left | Direction::Right)) = key {
+            // Taken at the first and last desktop too, or the window would
+            // get the key only there.
+            self.suppressed.insert(keycode);
+            let desktop = if direction == Direction::Left {
+                self.desktop.previous()
+            } else {
+                self.desktop.next()
+            };
+            return Outcome::intercept(desktop.map(Action::SwitchDesktop));
         }
         if self.overview {
             self.suppressed.insert(keycode);
@@ -1481,6 +1497,201 @@ mod tests {
             b.key(THREE, Key::Digit(3), true, shift),
             Outcome::forward(None)
         );
+    }
+
+    const LEFT_KEY: Key = Key::Arrow(Direction::Left);
+    const RIGHT_KEY: Key = Key::Arrow(Direction::Right);
+    const CTRL: u32 = 37;
+
+    fn ctrl_super() -> Mods {
+        Mods {
+            ctrl: true,
+            ..logo()
+        }
+    }
+
+    fn on_desktop(number: u8) -> Bindings {
+        Bindings {
+            desktop: desktop(number),
+            ..Bindings::default()
+        }
+    }
+
+    #[test]
+    fn ctrl_super_arrows_show_the_desktop_next_to_this_one() {
+        let overview = || Bindings {
+            overview: true,
+            ..on_desktop(4)
+        };
+        let overview_with_text = || Bindings {
+            overview_text: true,
+            ..overview()
+        };
+        let all_desktops = || Bindings {
+            overview_desktops: true,
+            ..overview()
+        };
+        for mut b in [
+            on_desktop(4),
+            overview(),
+            overview_with_text(),
+            all_desktops(),
+        ] {
+            for (keycode, key, number) in [(LEFT, LEFT_KEY, 3), (RIGHT, RIGHT_KEY, 5)] {
+                assert_eq!(
+                    b.key(keycode, key, true, ctrl_super()),
+                    Outcome::intercept(Some(Action::SwitchDesktop(desktop(number)))),
+                    "{b:?}"
+                );
+                assert_eq!(
+                    b.key(keycode, key, false, ctrl_super()),
+                    Outcome::intercept(None)
+                );
+            }
+        }
+        assert!(!Action::SwitchDesktop(desktop(3)).repeats());
+    }
+
+    #[test]
+    fn ctrl_super_arrows_stop_at_the_first_and_the_last_desktop() {
+        for (number, keycode, key) in [(1, LEFT, LEFT_KEY), (9, RIGHT, RIGHT_KEY)] {
+            for overview in [false, true] {
+                let mut b = Bindings {
+                    overview,
+                    ..on_desktop(number)
+                };
+                for pressed in [true, false] {
+                    assert_eq!(
+                        b.key(keycode, key, pressed, ctrl_super()),
+                        Outcome::intercept(None)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ctrl_arrows_without_super_move_by_a_word_in_the_overview() {
+        let mut b = Bindings {
+            overview: true,
+            overview_text: true,
+            ..on_desktop(4)
+        };
+        for (keycode, key, edit) in [
+            (LEFT, LEFT_KEY, Edit::WordLeft),
+            (RIGHT, RIGHT_KEY, Edit::WordRight),
+        ] {
+            assert_eq!(
+                b.key(keycode, key, true, ctrl()).action,
+                Some(Action::OverviewEdit(edit))
+            );
+        }
+    }
+
+    #[test]
+    fn ctrl_super_arrows_do_nothing_where_super_digits_do_nothing() {
+        let locked = Bindings {
+            locked: true,
+            ..on_desktop(4)
+        };
+        let inhibited = Bindings {
+            inhibited: true,
+            ..on_desktop(4)
+        };
+        let menu = Bindings {
+            overview: true,
+            overview_menu: true,
+            ..on_desktop(4)
+        };
+        let dialog = Bindings {
+            dialog: true,
+            ..on_desktop(4)
+        };
+        let screenshot = Bindings {
+            screenshot: true,
+            ..on_desktop(4)
+        };
+        for mut b in [locked, inhibited, menu, dialog, screenshot] {
+            let digit = b.key(THREE, Key::Digit(3), true, logo());
+            assert_eq!(digit.action, None);
+            for (keycode, key) in [(LEFT, LEFT_KEY), (RIGHT, RIGHT_KEY)] {
+                assert_eq!(b.key(keycode, key, true, ctrl_super()), digit, "{b:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn ctrl_super_arrows_with_another_modifier_change_no_desktop() {
+        let with_shift = Mods {
+            shift: true,
+            ..ctrl_super()
+        };
+        let with_alt = Mods {
+            alt: true,
+            ..ctrl_super()
+        };
+        for mods in [with_shift, with_alt] {
+            for (keycode, key) in [(LEFT, LEFT_KEY), (RIGHT, RIGHT_KEY)] {
+                let mut b = on_desktop(4);
+                assert_eq!(b.key(keycode, key, true, mods), Outcome::forward(None));
+                b.overview = true;
+                assert_eq!(b.key(keycode, key, true, mods), Outcome::intercept(None));
+            }
+        }
+    }
+
+    #[test]
+    fn ctrl_pressed_and_released_during_a_super_hold_keeps_snapping() {
+        let mut b = on_desktop(4);
+        let snap = |direction, first_in_hold| {
+            Outcome::intercept(Some(Action::Snap {
+                direction,
+                first_in_hold,
+            }))
+        };
+        b.key(SUPER, Key::Super, true, logo());
+        assert_eq!(
+            b.key(LEFT, LEFT_KEY, true, logo()),
+            snap(Direction::Left, true)
+        );
+        // Ctrl goes down while the snapping arrow is held.
+        b.key(CTRL, Key::Other, true, ctrl_super());
+        assert_eq!(
+            b.key(LEFT, LEFT_KEY, false, ctrl_super()),
+            Outcome::intercept(None)
+        );
+        assert_eq!(
+            b.key(RIGHT, RIGHT_KEY, true, ctrl_super()).action,
+            Some(Action::SwitchDesktop(desktop(5)))
+        );
+        // Ctrl goes up while the desktop arrow is held.
+        b.key(CTRL, Key::Other, false, logo());
+        assert_eq!(
+            b.key(RIGHT, RIGHT_KEY, false, logo()),
+            Outcome::intercept(None)
+        );
+        assert_eq!(
+            b.key(UP, Key::Arrow(Direction::Up), true, logo()),
+            snap(Direction::Up, false)
+        );
+        assert_eq!(
+            b.key(SUPER, Key::Super, false, none()),
+            Outcome::forward(None)
+        );
+    }
+
+    #[test]
+    fn releasing_super_after_changing_desktop_is_not_a_tap() {
+        // At desktop 9, where Right does nothing, as well.
+        for number in [4, 9] {
+            let mut b = on_desktop(number);
+            b.key(SUPER, Key::Super, true, logo());
+            b.key(CTRL, Key::Other, true, ctrl_super());
+            b.key(RIGHT, RIGHT_KEY, true, ctrl_super());
+            b.key(RIGHT, RIGHT_KEY, false, ctrl_super());
+            b.key(CTRL, Key::Other, false, logo());
+            assert_eq!(b.key(SUPER, Key::Super, false, none()).action, None);
+        }
     }
 
     #[test]

@@ -52,7 +52,7 @@ Each preview in Alt+Tab and the overview, except a group's, has an icon in its c
 
 ## Desktops
 
-There are nine desktops, numbered 1 to 9, each with its own windows. One is shown at a time, on every monitor at once. `Super+1` to `Super+9` show a desktop, at once and with the focus on the window used last there; `Super+Shift+1` to `Super+Shift+9` move the focused window there without following it, with its dialogs, and a window in a group takes its whole group along. The window moved is the most recently used one on its new desktop, and the focus here goes to the window used before it. New windows open on the desktop shown, and a dialog on its window's desktop.
+There are nine desktops, numbered 1 to 9, each with its own windows. One is shown at a time, on every monitor at once. `Super+1` to `Super+9` show a desktop, at once and with the focus on the window used last there; `Super+Shift+1` to `Super+Shift+9` move the focused window there without following it, with its dialogs, and a window in a group takes its whole group along. The window moved is the most recently used one on its new desktop, and the focus here goes to the window used before it. New windows open on the desktop shown, and a dialog on its window's desktop. `Ctrl+Super+Left` and `Ctrl+Super+Right` show the previous and the next desktop, also an empty one, as `Super+1` to `Super+9` do, and stop at desktop 1 and desktop 9.
 
 Alt+Tab, the overview and `Super+Tab` only know the windows of the desktop shown, except that two quick Super taps show [all desktops](#all-desktops), and each desktop remembers its own order of use, which windows are in front and which are minimized. Groups live inside a desktop: a desktop is a whole screenful of work, a group a few snapped windows on it.
 

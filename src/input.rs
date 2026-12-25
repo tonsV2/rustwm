@@ -246,6 +246,7 @@ impl State {
                 state.bindings.overview = state.overview.open;
                 state.bindings.overview_desktops = state.overview.shows_desktops();
                 state.bindings.overview_text = state.overview.has_text();
+                state.bindings.desktop = state.desktops.current();
                 state.bindings.dialog = state.end_session.is_modal();
                 state.bindings.screenshot = state.screenshot_overlay_open();
                 state.bindings.inhibited = inhibited;

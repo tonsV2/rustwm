@@ -31,6 +31,17 @@ impl Desktop {
     pub fn number(self) -> usize {
         self.0 + 1
     }
+
+    /// The desktop before this one; `None` for the first.
+    pub fn previous(self) -> Option<Self> {
+        self.0.checked_sub(1).map(Self)
+    }
+
+    /// The desktop after this one; `None` for the last.
+    pub fn next(self) -> Option<Self> {
+        let index = self.0 + 1;
+        (index < COUNT).then_some(Self(index))
+    }
 }
 
 /// Where a window is.
