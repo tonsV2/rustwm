@@ -166,7 +166,7 @@ Any app connected to rustwm can do this, except Flatpak apps (see below).
 
 `Print` freezes the screen and opens an overlay to choose what to save, open menus included. The bar at the bottom picks what:
 
-- **Area**: drag to select, drag inside the area to move it and its handles to resize it. `Enter`, `Space` or the Capture button saves it.
+- **Area**: drag to select, drag inside the area to move it and its handles to resize it. The arrow keys move it a pixel at a time, with Shift ten. `Enter`, `Space` or the Capture button saves it.
 - **Screen**: click a screen to save it whole. With more than one, the others are dimmed.
 - **Window**: click a window to save it as `Alt+Print` does. The one under the pointer is not dimmed and has a border. It is drawn as it is when you click, not as it was when the screen froze.
 

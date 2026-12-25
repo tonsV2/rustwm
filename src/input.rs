@@ -364,6 +364,9 @@ impl State {
             }
             Action::ScreenshotOverlay { area } => self.open_screenshot_overlay(area),
             Action::ScreenshotConfirm => self.screenshot_overlay_confirm(),
+            Action::ScreenshotMove { direction, far } => {
+                self.screenshot_overlay_move(direction, far);
+            }
             Action::ScreenshotCancel => self.screenshot_overlay_cancel(),
             Action::Spawn(app) => {
                 // As if the overview had not been open.
@@ -753,10 +756,10 @@ fn classify(sym: Keysym) -> Key {
         Keysym::Alt_L | Keysym::Alt_R => Key::Alt,
         Keysym::Tab | Keysym::ISO_Left_Tab => Key::Tab,
         Keysym::Escape => Key::Escape,
-        Keysym::Left => Key::Arrow(Direction::Left),
-        Keysym::Right => Key::Arrow(Direction::Right),
-        Keysym::Up => Key::Arrow(Direction::Up),
-        Keysym::Down => Key::Arrow(Direction::Down),
+        Keysym::Left | Keysym::KP_Left => Key::Arrow(Direction::Left),
+        Keysym::Right | Keysym::KP_Right => Key::Arrow(Direction::Right),
+        Keysym::Up | Keysym::KP_Up => Key::Arrow(Direction::Up),
+        Keysym::Down | Keysym::KP_Down => Key::Arrow(Direction::Down),
         Keysym::BackSpace => Key::Backspace,
         Keysym::Delete | Keysym::KP_Delete => Key::Delete,
         Keysym::Home | Keysym::KP_Home => Key::Home,
