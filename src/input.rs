@@ -249,6 +249,7 @@ impl State {
                 state.bindings.desktop = state.desktops.current();
                 state.bindings.dialog = state.end_session.is_modal();
                 state.bindings.screenshot = state.screenshot_overlay_open();
+                state.bindings.share = state.share_picker_open();
                 state.bindings.inhibited = inhibited;
                 state.bindings.has_inhibitor = has_inhibitor;
                 let outcome = if swallow && pressed {
@@ -365,6 +366,10 @@ impl State {
             Action::ScreenshotOverlay { area } => self.open_screenshot_overlay(area),
             Action::ScreenshotConfirm => self.screenshot_overlay_confirm(),
             Action::ScreenshotCancel => self.screenshot_overlay_cancel(),
+            Action::SharePickMove { forward } => self.share_picker_step(forward),
+            Action::SharePickRow { down } => self.share_picker_row(down),
+            Action::SharePickConfirm => self.share_picker_confirm(),
+            Action::SharePickCancel => self.cancel_share_picker(),
             Action::Spawn(app) => {
                 // As if the overview had not been open.
                 self.close_overview();
@@ -539,6 +544,13 @@ impl State {
                 self.screenshot_overlay_pointer_moved(pos);
                 (pos, self.surface_under(pos))
             }
+            None if self.share_picker_open() => {
+                self.end_session_pointer_moved(pos);
+                if pos != pointer.current_location() {
+                    self.share_picker_pointer_moved();
+                }
+                (pos, self.surface_under(pos))
+            }
             None => {
                 self.panel_pointer_moved(pos);
                 self.end_session_pointer_moved(pos);
@@ -585,6 +597,7 @@ impl State {
             }
             if self.end_session_click(pointer.current_location())
                 || self.screenshot_overlay_click(pointer.current_location(), button)
+                || self.share_picker_click(pointer.current_location(), button)
                 || self.overview_click(pointer.current_location(), button)
                 || self.switcher_click(pointer.current_location())
             {
@@ -659,6 +672,10 @@ impl State {
         };
         // Nothing behind the dialog or the screenshot overlay scrolls.
         if self.end_session.is_modal() || self.screenshot_overlay_open() {
+            return;
+        }
+        if self.share_picker_open() {
+            self.share_picker_scroll(pointer.current_location(), delta);
             return;
         }
         if self.switcher_scroll(pointer.current_location(), delta) {

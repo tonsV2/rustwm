@@ -27,6 +27,7 @@
 | `src/commands.rs` | Runs the brightness and volume key commands |
 | `src/capture/` | Screen capture protocols (wlr-screencopy, ext-image-copy-capture) for screenshots and sharing the screen or a window; drawn in `src/handlers/capture.rs`, with the window list in `src/handlers/foreign_toplevel.rs` |
 | `src/screenshot/` | The screenshots rustwm takes itself: encoding them and the notification (`mod.rs`), the directory and file names (`file.rs`), pasting them from the clipboard (`clipboard.rs`), and the overlay to select an area, a screen or a window: selecting (`machine.rs`, no Smithay, unit tested), drawing and geometry (`draw.rs`, no Smithay, unit tested) and its input and rendering (`overlay.rs`); drawn in `src/handlers/capture.rs` |
+| `src/share_picker.rs` | The picker of what to share, drawn with the switcher's grid: its choices (unit tested), input, and answering the program that asked |
 | `src/osd.rs` | On-screen brightness and volume indicator |
 | `src/reload.rs` | Applies the config file again when it is saved |
 | `src/config_edit.rs` | `rustwm config get\|set\|unset\|path`: reads and edits `config.toml` keeping its formatting (`toml_edit`), checks it with `Config::parse` and replaces it atomically (no Smithay, unit tested); the arguments are parsed in `src/main.rs` |
@@ -38,8 +39,9 @@
 | `src/udev.rs` | Hardware backend: session, GPU, monitor, libinput, rendering |
 | `src/cursor.rs` | Cursor images from the theme for the hardware backend |
 | `src/night_light/` | The night light: colour temperature to gamma ramps, the sun's position and the schedule (no Smithay, unit tested), and the timer that applies it |
-| `src/control.rs` | The control socket the panel uses to show and toggle the night light, and the headless backend's scripted input and `test state` |
-| `src/ipc.rs`, `src/lib.rs` | What the control socket and `rustwmctl` share: the socket's path, the requests and their parsing, and the test key names (unit tested) |
+| `src/control.rs` | The control socket the panel uses to show and toggle the night light and `rustwm-share-chooser` to ask what to share, and the headless backend's scripted input and `test state` |
+| `src/ipc.rs`, `src/lib.rs` | What the control socket, `rustwmctl` and `rustwm-share-chooser` share: the socket's path, the requests and answers and their parsing, matching a pick to the portal's list, and the test key names (unit tested) |
 | `src/bin/rustwmctl.rs` | `rustwmctl night-light toggle\|status` and `rustwmctl test ...`, the control socket's client |
+| `src/bin/rustwm-share-chooser.rs` | The chooser `xdg-desktop-portal-wlr` runs: passes its question to the share picker and prints the chosen line |
 | `src/gamma.rs` | Writes the night light into the display controller's gamma table (hardware backend only) |
 | `examples/window_icon.rs` | A test client whose window sets its icon as pixels, then by name, then none |

@@ -151,6 +151,8 @@ pub struct WindowState {
     group: Option<u64>,
     /// The icon the window set for itself.
     icon: Option<IconState>,
+    /// The window's identifier in ext-foreign-toplevel-list.
+    toplevel: Option<String>,
 }
 
 impl State {
@@ -177,6 +179,7 @@ impl State {
             output: window.output.name(),
             group: self.groups.group_of(window.id).map(|group| group.raw()),
             icon: window.icon.as_ref().map(WindowIcon::state),
+            toplevel: window.foreign_toplevel.as_ref().map(|t| t.identifier()),
         }
     }
 }

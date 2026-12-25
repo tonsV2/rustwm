@@ -310,6 +310,7 @@ fn insert_sources(
                     // Whoever is at the screen now cannot see the dialog.
                     state.end_session_interrupted(crate::end_session::Interruption::Paused);
                     state.cancel_screenshot_overlay();
+                    state.forget_drawn_share_picker();
                     // Nothing of the session is on screen any more.
                     state.confirm_lock();
                 }

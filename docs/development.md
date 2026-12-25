@@ -61,7 +61,7 @@ The log names the socket (`ready; run clients with WAYLAND_DISPLAY=wayland-2`). 
 | `rustwmctl test scroll <dy>` | Scrolls the wheel vertically, 15 to a notch |
 | `rustwmctl test output add <width>x<height>[@<scale>]` | Plugs in a monitor, under the first free name |
 | `rustwmctl test output remove <name>` | Unplugs a monitor |
-| `rustwmctl test state` | One line of JSON: `outputs`, `windows` (id, app id, title, minimized, desktop, pinned, layout, geometry, output, group, and the name and image sizes of the icon it set for itself), `focus`, `desktop` (the current one), `history` (its windows, most recently used first), `keyboard_focus`, `overview` (with the desktops shown and the highlighted one while it is zoomed out to them), `switching`, `locked`, `screenshot` (the overlay's mode, selected area and pointer toggle while it is open), `shortcuts_inhibited` and `pointer` |
+| `rustwmctl test state` | One line of JSON: `outputs`, `windows` (id, app id, title, minimized, desktop, pinned, layout, geometry, output, group, the name and image sizes of the icon it set for itself, and its `toplevel` identifier in ext-foreign-toplevel-list), `focus`, `desktop` (the current one), `history` (its windows, most recently used first), `keyboard_focus`, `overview` (with the desktops shown and the highlighted one while it is zoomed out to them), `switching`, `locked`, `screenshot` (the overlay's mode, selected area and pointer toggle while it is open), `share_picker` (its output, heading, choices, the selected and the highlighted one, and whether it has `settled`, that is been on screen for the half second before anything can be shared, while it is open), `shortcuts_inhibited` and `pointer` |
 
 Input requests answer `ok`. For example:
 
@@ -73,6 +73,15 @@ target/debug/rustwmctl test key super  # opens the overview
 target/debug/rustwmctl test state      # ..."overview":{"open":true,"query":"",...}...
 grim overview.png
 kill %1
+```
+
+To open the share picker, give the chooser the lines the portal would, with the output names and `toplevel` identifiers from `test state`; it prints the picked line. The script also points `xdg-desktop-portal-wlr` at the checkout's chooser, for shares through the portal; run `cargo build` first, as the script builds only rustwm.
+
+```sh
+printf 'Monitor: HEADLESS-1 x\nWindow: foot (IDENTIFIER)\n' | target/debug/rustwm-share-chooser &
+target/debug/rustwmctl test key tab
+sleep 1    # until "settled" in test state
+target/debug/rustwmctl test key enter
 ```
 
 `cargo run --example window_icon` is a client whose window sets an icon as pixels, then one from the icon theme by name, then none, 5 seconds each.

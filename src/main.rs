@@ -33,6 +33,7 @@ mod rfkill;
 mod screenshot;
 mod security;
 mod session;
+mod share_picker;
 mod state;
 mod switcher;
 mod system;

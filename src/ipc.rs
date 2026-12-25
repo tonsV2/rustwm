@@ -1,15 +1,20 @@
-//! What the compositor's control socket and `rustwmctl` agree on: where the
-//! socket is and what goes over it.
+//! What the compositor's control socket and its clients, `rustwmctl` and
+//! `rustwm-share-chooser`, agree on: where the socket is and what goes over it.
 //!
 //! The socket is `$XDG_RUNTIME_DIR/rustwm/<wayland socket name>.sock`, so
 //! each running rustwm has its own and a client finds it from
 //! `WAYLAND_DISPLAY`. A client sends one request line and gets one line
-//! back, then the connection closes.
+//! back, then the connection closes. The answer to `share-pick` comes once the
+//! user has picked, and closing the connection before that withdraws it.
 
 use std::{
+    env,
     ffi::OsStr,
+    os::unix::net::UnixStream,
     path::{Path, PathBuf},
 };
+
+use anyhow::{Context, anyhow};
 
 pub const USAGE: &str = "usage: rustwmctl night-light toggle|status | test key <key> [press|release|tap] | test pointer <x> <y> | test button left|right|middle [press|release|click] | test scroll <dy> | test output add <width>x<height>[@<scale>] | test output remove <name> | test state";
 /// Replies that start with this are errors.
@@ -24,6 +29,27 @@ pub enum Request {
     NightLightStatus,
     /// Scripted input and state for tests, on the headless backend only.
     Test(TestRequest),
+    /// Only for `rustwm-share-chooser`: it waits for as long as the user
+    /// takes, which `rustwmctl` does not.
+    SharePick(ShareKinds),
+}
+
+/// What an app asked to share. At least one is set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShareKinds {
+    pub monitors: bool,
+    pub windows: bool,
+}
+
+/// The answer to [`Request::SharePick`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SharePicked {
+    /// The output with this name.
+    Monitor(String),
+    /// The window with this ext-foreign-toplevel-list identifier.
+    Window(String),
+    /// The user declined.
+    Nothing,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -68,9 +94,90 @@ impl Request {
             ["night-light", "toggle"] => Ok(Request::NightLightToggle),
             ["night-light", "status"] => Ok(Request::NightLightStatus),
             ["test", rest @ ..] => parse_test(rest).map(Request::Test),
+            ["share-pick", kinds @ ..] => parse_share_kinds(kinds).map(Request::SharePick),
             _ => Err(format!("unknown command {text:?}")),
         }
     }
+}
+
+impl ShareKinds {
+    /// The request line that asks for these.
+    pub fn request(self) -> String {
+        let mut line = "share-pick".to_string();
+        if self.monitors {
+            line.push_str(" monitors");
+        }
+        if self.windows {
+            line.push_str(" windows");
+        }
+        line
+    }
+}
+
+fn parse_share_kinds(words: &[&str]) -> Result<ShareKinds, String> {
+    let (monitors, windows) = match words {
+        ["monitors"] => (true, false),
+        ["windows"] => (false, true),
+        ["monitors", "windows"] | ["windows", "monitors"] => (true, true),
+        _ => {
+            return Err(format!(
+                "expected monitors, windows or both, not {:?}",
+                words.join(" ")
+            ));
+        }
+    };
+    Ok(ShareKinds { monitors, windows })
+}
+
+impl SharePicked {
+    pub fn to_line(&self) -> String {
+        match self {
+            SharePicked::Monitor(name) => format!("monitor {name}"),
+            SharePicked::Window(identifier) => format!("window {identifier}"),
+            SharePicked::Nothing => "none".to_string(),
+        }
+    }
+
+    pub fn parse(line: &str) -> Option<SharePicked> {
+        match line.split_once(' ') {
+            Some(("monitor", name)) => Some(SharePicked::Monitor(name.to_string())),
+            Some(("window", identifier)) => Some(SharePicked::Window(identifier.to_string())),
+            None if line == "none" => Some(SharePicked::Nothing),
+            _ => None,
+        }
+    }
+}
+
+const MONITOR_CHOICE: &str = "Monitor: ";
+const WINDOW_CHOICE: &str = "Window: ";
+
+/// What the app asked to share, from the choices xdg-desktop-portal-wlr gives
+/// a dmenu chooser: it only lists that kind. `None` when there is no choice.
+pub fn share_kinds(choices: &[&str]) -> Option<ShareKinds> {
+    let any = |kind| choices.iter().any(|choice| choice.starts_with(kind));
+    let kinds = ShareKinds {
+        monitors: any(MONITOR_CHOICE),
+        windows: any(WINDOW_CHOICE),
+    };
+    (kinds.monitors || kinds.windows).then_some(kinds)
+}
+
+/// The portal's own line for `picked`, which it compares byte for byte:
+/// `Monitor: <name> <description>`, in older versions without the description,
+/// or `Window: <title> (<identifier>)`. A title can hold anything, another
+/// window's identifier too, so only the end of the line counts.
+pub fn chosen_line<'a>(choices: &[&'a str], picked: &SharePicked) -> Option<&'a str> {
+    let is_picked = |choice: &str| match picked {
+        SharePicked::Monitor(name) => choice
+            .strip_prefix(MONITOR_CHOICE)
+            .and_then(|rest| rest.strip_prefix(name.as_str()))
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(' ')),
+        SharePicked::Window(identifier) => {
+            choice.starts_with(WINDOW_CHOICE) && choice.ends_with(&format!(" ({identifier})"))
+        }
+        SharePicked::Nothing => false,
+    };
+    choices.iter().copied().find(|choice| is_picked(choice))
 }
 
 impl OutputSpec {
@@ -251,9 +358,107 @@ pub fn socket_path(runtime_dir: &OsStr, display: &str) -> Option<PathBuf> {
     Some(Path::new(runtime_dir).join("rustwm").join(file))
 }
 
+/// Connects to the control socket of the rustwm this program runs in.
+pub fn connect() -> anyhow::Result<UnixStream> {
+    let display = env::var("WAYLAND_DISPLAY")
+        .context("WAYLAND_DISPLAY is not set; run this inside rustwm")?;
+    let runtime_dir = env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is not set")?;
+    let path = socket_path(&runtime_dir, &display)
+        .ok_or_else(|| anyhow!("WAYLAND_DISPLAY {display:?} names no socket"))?;
+    UnixStream::connect(&path).with_context(|| {
+        format!(
+            "failed to connect to {}; is rustwm running?",
+            path.display()
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn share_requests() {
+        for (monitors, windows) in [(true, true), (true, false), (false, true)] {
+            let kinds = ShareKinds { monitors, windows };
+            assert_eq!(
+                Request::parse(&kinds.request()),
+                Ok(Request::SharePick(kinds))
+            );
+        }
+        for text in [
+            "share-pick",
+            "share-pick monitors monitors",
+            "share-pick monitors windows windows",
+            "share-pick screens",
+        ] {
+            assert!(Request::parse(text).is_err(), "{text:?} was accepted");
+        }
+    }
+
+    #[test]
+    fn share_answers() {
+        for picked in [
+            SharePicked::Monitor("DP-1".into()),
+            SharePicked::Window("abc123".into()),
+            SharePicked::Nothing,
+        ] {
+            assert_eq!(SharePicked::parse(&picked.to_line()), Some(picked));
+        }
+        for line in ["", "none of them", "monitor", "error: no"] {
+            assert_eq!(SharePicked::parse(line), None, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn share_kinds_follow_the_choices() {
+        let kinds = |monitors, windows| Some(ShareKinds { monitors, windows });
+        assert_eq!(
+            share_kinds(&["Monitor: DP-1 Dell", "Window: a (1)"]),
+            kinds(true, true)
+        );
+        assert_eq!(share_kinds(&["Monitor: DP-1"]), kinds(true, false));
+        assert_eq!(
+            share_kinds(&["Window: Monitor: DP-1 (1)"]),
+            kinds(false, true)
+        );
+        assert_eq!(share_kinds(&[]), None);
+        assert_eq!(share_kinds(&["something else"]), None);
+    }
+
+    #[test]
+    fn the_portals_line_for_a_monitor() {
+        let monitor = |name: &str| SharePicked::Monitor(name.into());
+        let choices = [
+            "Window: Monitor: DP-1 (ab)",
+            "Monitor: DP-10 Dell U2720Q",
+            "Monitor: DP-1 Dell U2720Q",
+        ];
+        assert_eq!(chosen_line(&choices, &monitor("DP-1")), Some(choices[2]));
+        assert_eq!(chosen_line(&choices, &monitor("DP-10")), Some(choices[1]));
+        assert_eq!(chosen_line(&choices, &monitor("DP-2")), None);
+        // xdg-desktop-portal-wlr 0.8.0 leaves the description out.
+        let choices = ["Monitor: DP-10", "Monitor: DP-1"];
+        assert_eq!(chosen_line(&choices, &monitor("DP-1")), Some(choices[1]));
+    }
+
+    #[test]
+    fn the_portals_line_for_a_window() {
+        let window = |identifier: &str| SharePicked::Window(identifier.into());
+        let choices = [
+            "Window: copy of (bb) (aa)",
+            "Window: notes (draft) (bb)",
+            "Window:  (cc)",
+            "Monitor: DP-1 Dell (dd)",
+        ];
+        assert_eq!(chosen_line(&choices, &window("aa")), Some(choices[0]));
+        assert_eq!(chosen_line(&choices, &window("bb")), Some(choices[1]));
+        assert_eq!(chosen_line(&choices, &window("cc")), Some(choices[2]));
+        assert_eq!(chosen_line(&choices, &window("draft")), None);
+        assert_eq!(chosen_line(&choices, &window("dd")), None);
+        assert_eq!(chosen_line(&choices, &window("a")), None);
+        assert_eq!(chosen_line(&choices, &SharePicked::Nothing), None);
+    }
 
     #[test]
     fn socket_path_from_the_wayland_display() {

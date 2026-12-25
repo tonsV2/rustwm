@@ -171,12 +171,14 @@ impl State {
 
     /// Whether `surface` may hold a pointer constraint: it belongs to the
     /// window with the keyboard, outside the overview, the lock screen, the
-    /// screenshot overlay and Alt+Tab, whose thumbnails the pointer can click.
+    /// screenshot overlay, the share picker and Alt+Tab, whose thumbnails the
+    /// pointer can click.
     fn may_constrain(&self, surface: &WlSurface) -> bool {
         if self.is_locked()
             || self.overview.open
             || self.focus.is_switching()
             || self.screenshot_overlay_open()
+            || self.share_picker_open()
         {
             return false;
         }
