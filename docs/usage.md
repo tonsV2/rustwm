@@ -10,6 +10,8 @@ The panel works as usual while the overview is open: its tooltips, such as the c
 
 With several monitors, the overview opens on the one with the pointer and lists the windows of all of them. The others keep showing their windows, and a click there closes the overview. The Alt+Tab switcher, the brightness and volume indicator and the Log Out, Restart and Power Off dialogs also show on that monitor only. The top left corner that opens the overview is the first monitor's, the leftmost one, which also has the panel.
 
+At the left and right side of the screen the previous and the next [desktop](#desktops) peek in, each drawn as a small screen with its windows where they sit, as they last looked, and with most of it beyond the side. A click on one shows that desktop and closes the overview. A side stays empty when the desktop next door has no windows of its own, unless it is the lowest-numbered empty one. With several monitors they show on the overview's monitor only, with the windows the desktop has on that monitor. They are not shown beside search results.
+
 The windows stay where they are underneath; the overview is only a picture of them, drawn by the compositor from the same textures it shows the windows with, so nothing is copied and no other program is involved.
 
 ### All desktops

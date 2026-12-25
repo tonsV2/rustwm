@@ -12,6 +12,10 @@
 //! drawn as its screen scaled down, to pick one to switch to. Typing goes
 //! back to searching.
 //!
+//! Beside the windows, the desktops before and after the current one peek in
+//! at the sides of the screen, each drawn as its screen scaled down with
+//! most of it beyond the side. A click on one switches to it.
+//!
 //! A window group is one tile, drawn as the switcher draws it: its screen
 //! scaled down with the members where they sit on it. Picking it focuses
 //! its most recently used member, which brings the group forward, and
@@ -100,6 +104,11 @@ const CLOSE_SIZE: i32 = 28;
 /// How far the close button reaches past the thumbnail's upper right
 /// corner, staying inside the tile's padding.
 const CLOSE_OVERHANG: i32 = 8;
+/// How much of a neighbouring desktop shows at a side of the window grid.
+const EDGE_WIDTH: i32 = 72;
+/// Between a neighbouring desktop and the window grid.
+const EDGE_GAP: i32 = 40;
+const THUMB_RADIUS: i32 = 6;
 const ROW_HEIGHT: i32 = 56;
 const RESULTS_WIDTH: i32 = 720;
 const ROW_ICON: i32 = 32;
@@ -131,6 +140,8 @@ pub struct OverviewState {
     /// The desktops shown while zoomed out.
     desktops: Vec<usize>,
     highlighted_desktop: Option<usize>,
+    /// The neighbouring desktops peeking in at the sides, left first.
+    edges: Vec<usize>,
 }
 
 pub struct Overview {
@@ -246,11 +257,51 @@ struct Scene {
     /// Where the windows or results go.
     content: Rectangle<i32, Logical>,
     items: Vec<Placed>,
+    /// Left first; none beside the results or the desktops.
+    edges: Vec<Edge>,
     /// Columns in the window grid, for Up and Down; 1 for a results list.
     columns: usize,
     selected: usize,
     /// Shown in the middle when there are no items.
     empty: Option<&'static str>,
+}
+
+impl Scene {
+    /// The desktop whose edge is under `pos`.
+    fn edge_at(&self, pos: Point<f64, Logical>) -> Option<Desktop> {
+        let pos = pos - self.output.to_f64();
+        self.edges
+            .iter()
+            .find(|edge| edge.strip.to_f64().contains(pos))
+            .map(|edge| edge.desktop)
+    }
+}
+
+/// A neighbouring desktop peeking in at a side of the window grid.
+#[derive(Debug, Clone, PartialEq)]
+struct Edge {
+    desktop: Desktop,
+    /// The whole desktop scaled down; most of it lies beyond the area's side.
+    picture: Rectangle<i32, Logical>,
+    /// The part of it inside the area: what is seen and clicked.
+    strip: Rectangle<i32, Logical>,
+}
+
+impl Edge {
+    /// The windows of the desktop at `places` on `screen`, cut to the strip
+    /// so they do not cover a panel at that side.
+    fn thumbnail(
+        &self,
+        places: Vec<(WindowId, Option<Point<i32, Logical>>)>,
+        screen: Option<Rectangle<i32, Logical>>,
+    ) -> Thumbnail {
+        Thumbnail {
+            places,
+            screen,
+            thumb: self.picture,
+            clip: Some(self.strip),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -372,6 +423,12 @@ impl Overview {
                 .map(Desktop::number)
                 .collect(),
             highlighted_desktop: self.selected_desktop.map(Desktop::number),
+            edges: self
+                .scene
+                .iter()
+                .flat_map(|scene| &scene.edges)
+                .map(|edge| edge.desktop.number())
+                .collect(),
         }
     }
 
@@ -845,8 +902,9 @@ impl State {
 
     /// A left click in the overview takes the item under the pointer, or
     /// closes the highlighted tile's windows when it is on its close button;
-    /// a middle click on a tile closes its windows. A click on another output
-    /// closes the overview. Returns whether the click was the overview's;
+    /// a middle click on a tile closes its windows. A left click on a
+    /// neighbouring desktop's edge shows that desktop. A click on another
+    /// output closes the overview. Returns whether the click was the overview's;
     /// clicks on the panel are not, nor is any click while a menu of the
     /// panel is open, since one outside the menu only closes it.
     pub fn overview_click(&mut self, pos: Point<f64, Logical>, button: u32) -> bool {
@@ -861,6 +919,20 @@ impl State {
             && let Some(windows) = self.overview.close_button_at(pos)
         {
             self.close_from_overview(&windows);
+            return true;
+        }
+        if button == BTN_LEFT
+            && let Some(desktop) = self
+                .overview
+                .scene
+                .as_ref()
+                .and_then(|scene| scene.edge_at(pos))
+        {
+            info!(
+                desktop = desktop.number(),
+                "desktop edge clicked in the overview"
+            );
+            self.switch_desktop(desktop);
             return true;
         }
         let item = self
@@ -983,14 +1055,15 @@ impl State {
     }
 
     /// Lays the overview out for `output`: the date, the search field and
-    /// either the windows, most recently used first, the desktops or the
-    /// results.
+    /// either the windows, most recently used first, between the edges of the
+    /// neighbouring desktops, the desktops or the results.
     fn overview_scene(&mut self, output: &Output) -> Option<Scene> {
         let geometry = self.space.output_geometry(output)?;
         let area = layer_map_for_output(output).non_exclusive_zone();
         let screen = (geometry.size.w, geometry.size.h);
         let query = self.overview.query.clone();
         let system = self.offered_system_actions();
+        let mut edges = Vec::new();
         let (items, columns, empty) = if self.overview.shows_desktops() {
             let (items, columns) =
                 self.desktop_items(content_area(area), self.desktop_screen()?.size);
@@ -1030,8 +1103,13 @@ impl State {
             if let Some(index) = tile_of(&shown, &self.overview.selected_windows) {
                 self.overview.selected = index;
             }
-            let content = content_area(area);
-            let (boxes, columns) = grid(tiles.len(), content, screen);
+            edges = desktop_edges(
+                area,
+                content_area(area),
+                geometry.size,
+                self.desktops.neighbours(),
+            );
+            let (boxes, columns) = grid(tiles.len(), window_area(area), screen);
             let items = tiles
                 .into_iter()
                 .zip(boxes)
@@ -1092,6 +1170,7 @@ impl State {
             content: content_area(area),
             selected: self.overview.selected.min(items.len().saturating_sub(1)),
             items,
+            edges,
             columns,
             empty,
         })
@@ -1129,6 +1208,13 @@ impl State {
             .to_physical(scale)
             .to_i32_round::<i32>();
         let desktop_screen = self.desktop_screen();
+        // The neighbours' part on this output only: all outputs together
+        // would show another monitor's windows at the side.
+        let output_screen = self.space.output_geometry(output);
+        let edges = scene
+            .edges
+            .iter()
+            .map(|edge| edge.thumbnail(self.desktop_places(edge.desktop), output_screen));
         let thumbnails: Vec<Thumbnail> = scene
             .items
             .iter()
@@ -1137,14 +1223,17 @@ impl State {
                     places: self.thumbnail_places(&entry.windows),
                     screen: None,
                     thumb: *thumb,
+                    clip: None,
                 }),
                 Item::Desktop { desktop, thumb } => Some(Thumbnail {
                     places: self.desktop_places(*desktop),
                     screen: desktop_screen,
                     thumb: *thumb,
+                    clip: None,
                 }),
                 _ => None,
             })
+            .chain(edges)
             .collect();
         let images = self.overview.images(&scene, scale);
         let renderer = self.backend.renderer();
@@ -1266,6 +1355,46 @@ fn content_area(area: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
         )
             .into(),
     )
+}
+
+/// Where the windows go: the content area, clear of the neighbouring
+/// desktops' edges. The same with and without neighbours, so the windows sit
+/// alike on every desktop.
+fn window_area(area: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+    let content = content_area(area);
+    let inset = EDGE_WIDTH + EDGE_GAP - MARGIN;
+    Rectangle::new(
+        content.loc + Point::from((inset, 0)),
+        ((content.size.w - 2 * inset).max(0), content.size.h).into(),
+    )
+}
+
+/// Places the `previous` and `next` desktops, pictured as a `screen` as tall
+/// as `content`, so that [`EDGE_WIDTH`] of each reaches into `area`.
+fn desktop_edges(
+    area: Rectangle<i32, Logical>,
+    content: Rectangle<i32, Logical>,
+    screen: Size<i32, Logical>,
+    (previous, next): (Option<Desktop>, Option<Desktop>),
+) -> Vec<Edge> {
+    let height = content.size.h;
+    if height <= 0 || screen.w <= 0 || screen.h <= 0 {
+        return Vec::new();
+    }
+    let width = (height as f64 * screen.w as f64 / screen.h as f64).round() as i32;
+    let left = area.loc.x + EDGE_WIDTH - width;
+    let right = area.loc.x + area.size.w - EDGE_WIDTH;
+    [(previous, left), (next, right)]
+        .into_iter()
+        .filter_map(|(desktop, x)| {
+            let picture = Rectangle::new((x, content.loc.y).into(), (width, height).into());
+            Some(Edge {
+                desktop: desktop?,
+                picture,
+                strip: picture.intersection(area)?,
+            })
+        })
+        .collect()
 }
 
 /// Lays `count` screen-shaped thumbnail boxes out in `area`, with as many
@@ -1405,6 +1534,22 @@ fn draw(
         }
     };
 
+    // Drawing visits every pixel of a shape, also those off the image, so the
+    // pictures are cut a little outside it, where their round corners do not
+    // show.
+    let overhang = 2 * THUMB_RADIUS;
+    let around = Rectangle::new(
+        scene.area.loc - Point::from((overhang, overhang)),
+        scene.area.size + Size::from((2 * overhang, 2 * overhang)),
+    );
+    for picture in scene
+        .edges
+        .iter()
+        .filter_map(|edge| edge.picture.intersection(around))
+    {
+        below.rounded_rect(rect(picture), THUMB_RADIUS as f32 * s, THUMB_BACKGROUND);
+    }
+
     for (index, placed) in scene.items.iter().enumerate() {
         let tile = rect(placed.tile);
         if index == scene.selected {
@@ -1417,7 +1562,7 @@ fn draw(
                 entry,
             } => {
                 let thumb = rect(*thumb_box);
-                below.rounded_rect(thumb, 6.0 * s, THUMB_BACKGROUND);
+                below.rounded_rect(thumb, THUMB_RADIUS as f32 * s, THUMB_BACKGROUND);
                 // A group has no single application, so no icon.
                 if let Some(app) = &entry.app {
                     let icon_size = ICON_SIZE as f32 * s;
@@ -1437,7 +1582,7 @@ fn draw(
             }
             Item::Desktop { desktop, thumb } => {
                 let thumb = rect(*thumb);
-                below.rounded_rect(thumb, 6.0 * s, THUMB_BACKGROUND);
+                below.rounded_rect(thumb, THUMB_RADIUS as f32 * s, THUMB_BACKGROUND);
                 let name = format!("Desktop {}", desktop.number());
                 draw_name(&mut below, thumb, &name);
             }
@@ -1963,6 +2108,7 @@ mod tests {
                     action: SystemAction::PowerOff,
                 },
             }],
+            edges: Vec::new(),
             columns: 1,
             selected: 0,
             empty: None,
@@ -1999,6 +2145,7 @@ mod tests {
                     icon: None,
                 },
             }],
+            edges: Vec::new(),
             columns: 1,
             selected: 0,
             empty: None,
@@ -2061,6 +2208,7 @@ mod tests {
             caret_x: 200,
             content: content_area(area(1000, 600)),
             items,
+            edges: Vec::new(),
             columns: 2,
             selected: 0,
             empty: None,
@@ -2091,6 +2239,161 @@ mod tests {
         let button = close_button(Rectangle::new((100, 200).into(), (320, 200).into()));
         let centre = button.loc + button.size.downscale(2).to_point();
         assert!(alpha(centre.x, centre.y) > 200);
+    }
+
+    fn desktop(number: u8) -> Desktop {
+        Desktop::from_number(number).unwrap()
+    }
+
+    /// A 1920x1080 screen under a 32 pixel panel.
+    fn below_panel() -> Rectangle<i32, Logical> {
+        Rectangle::new((0, 32).into(), (1920, 1048).into())
+    }
+
+    fn edges_below_panel(previous: Option<Desktop>, next: Option<Desktop>) -> Vec<Edge> {
+        let area = below_panel();
+        let screen = (1920, 1080).into();
+        desktop_edges(area, content_area(area), screen, (previous, next))
+    }
+
+    #[test]
+    fn edges_peek_in_from_both_sides() {
+        let content = content_area(below_panel());
+        let edges = edges_below_panel(Some(desktop(1)), Some(desktop(3)));
+        let [left, right] = edges.as_slice() else {
+            panic!("expected two edges, got {edges:?}");
+        };
+        assert_eq!((left.desktop, right.desktop), (desktop(1), desktop(3)));
+
+        let width = (content.size.h as f64 * 16.0 / 9.0).round() as i32;
+        for edge in [left, right] {
+            assert_eq!(edge.picture.size, (width, content.size.h).into());
+            assert_eq!(edge.strip.size, (EDGE_WIDTH, content.size.h).into());
+            assert_eq!(edge.strip.loc.y, content.loc.y);
+        }
+        assert_eq!(left.strip.loc.x, 0);
+        assert_eq!(left.picture.loc.x + width, EDGE_WIDTH);
+        assert_eq!(right.strip.loc.x + right.strip.size.w, 1920);
+        assert_eq!(right.picture.loc.x, 1920 - EDGE_WIDTH);
+    }
+
+    #[test]
+    fn an_edge_stays_clear_of_a_panel_at_its_side() {
+        let screen: Size<i32, Logical> = (1920, 1080).into();
+        let neighbours = (Some(desktop(1)), Some(desktop(3)));
+        for (panel_left, panel_right) in [(60, 0), (0, 60), (0, 0)] {
+            let area = Rectangle::new(
+                (panel_left, 0).into(),
+                (screen.w - panel_left - panel_right, screen.h).into(),
+            );
+            let edges = desktop_edges(area, content_area(area), screen, neighbours);
+            for scale in [1.0, 1.25, 1.5] {
+                let crops: Vec<_> = edges
+                    .iter()
+                    .map(|edge| {
+                        let thumbnail = edge.thumbnail(Vec::new(), None);
+                        let crop = thumbnail
+                            .crop(edge.picture.to_f64(), Point::default(), scale)
+                            .unwrap();
+                        (crop.loc.x, crop.loc.x + crop.size.w)
+                    })
+                    .collect();
+                let pixels = |x: i32| (x as f64 * scale).round() as i32;
+                let (left, right) = (panel_left, screen.w - panel_right);
+                assert_eq!(
+                    crops,
+                    [
+                        (pixels(left), pixels(left + EDGE_WIDTH)),
+                        (pixels(right - EDGE_WIDTH), pixels(right)),
+                    ]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_side_without_a_neighbour_has_no_edge() {
+        let edges = edges_below_panel(None, Some(desktop(2)));
+        assert_eq!(edges.len(), 1);
+        assert_eq!(edges[0].desktop, desktop(2));
+        assert_eq!(edges[0].strip.loc.x, 1920 - EDGE_WIDTH);
+        assert_eq!(edges_below_panel(None, None), Vec::new());
+    }
+
+    #[test]
+    fn a_screen_without_room_has_no_edges() {
+        let neighbours = (Some(desktop(1)), Some(desktop(3)));
+        let low = area(1920, 100);
+        assert_eq!(
+            desktop_edges(low, content_area(low), (1920, 100).into(), neighbours),
+            Vec::new()
+        );
+        let area = below_panel();
+        assert_eq!(
+            desktop_edges(area, content_area(area), (0, 0).into(), neighbours),
+            Vec::new()
+        );
+    }
+
+    #[test]
+    fn the_window_grid_keeps_clear_of_the_edges() {
+        let area = below_panel();
+        for count in [1, 4, 8, 20] {
+            let (boxes, _) = grid(count, window_area(area), (1920, 1080));
+            let tiles: Vec<_> = boxes.into_iter().map(tile_around).collect();
+            let left = tiles.iter().map(|t| t.loc.x).min().unwrap();
+            let right = 1920 - tiles.iter().map(|t| t.loc.x + t.size.w).max().unwrap();
+            assert!(
+                left >= EDGE_WIDTH + EDGE_GAP - TILE_PADDING,
+                "{count}: {left}"
+            );
+            assert!((left - right).abs() <= 1, "{count}: {left} and {right}");
+        }
+    }
+
+    #[test]
+    fn an_edge_is_found_under_the_pointer() {
+        let mut scene = window_scene(Vec::new());
+        scene.output = (1920, 0).into();
+        scene.area = below_panel();
+        scene.edges = edges_below_panel(Some(desktop(1)), Some(desktop(3)));
+        let edge_at = |x: f64, y: f64| scene.edge_at((1920.0 + x, y).into());
+        assert_eq!(edge_at(5.0, 500.0), Some(desktop(1)));
+        assert_eq!(edge_at(1915.0, 500.0), Some(desktop(3)));
+        assert_eq!(edge_at(960.0, 500.0), None);
+        assert_eq!(edge_at(5.0, 100.0), None);
+    }
+
+    #[test]
+    fn an_edge_is_drawn_as_a_dark_strip() {
+        let area = area(1000, 600);
+        let mut scene = window_scene(Vec::new());
+        let plain = scene.clone();
+        scene.edges = desktop_edges(
+            area,
+            content_area(area),
+            (1000, 600).into(),
+            (None, Some(desktop(2))),
+        );
+        let strip = scene.edges[0].strip;
+        let middle = strip.loc.y + strip.size.h / 2;
+        for scale in [1.0, 1.5] {
+            let pixel = |image: &Image, x: i32, y: i32| {
+                let at = |v: i32| ((v as f64 + 0.5) * scale) as i32;
+                let i = ((at(y) * image.width + at(x)) * 4) as usize;
+                <[u8; 4]>::try_from(&image.pixels[i..i + 4]).unwrap()
+            };
+            let (below, above) = draw(None, &scene, &[], scale);
+            let (without, _) = draw(None, &plain, &[], scale);
+            let backdrop = pixel(&below, strip.loc.x - EDGE_GAP / 2, middle);
+            let inside = strip.loc.x + strip.size.w / 2;
+            assert!(pixel(&below, inside, middle)[0] < backdrop[0]);
+            assert_eq!(pixel(&without, inside, middle), backdrop);
+            assert_eq!(pixel(&above, inside, middle)[3], 0);
+            // Only the inner corners are round.
+            assert_eq!(pixel(&below, strip.loc.x, strip.loc.y), backdrop);
+            assert!(pixel(&below, 999, strip.loc.y + 1)[0] < backdrop[0]);
+        }
     }
 
     #[test]
