@@ -817,9 +817,8 @@ impl State {
         // overview covers it in turn, so the corner can close that.
         let covers_corner = |w: &ManagedWindow| w.fullscreen && w.on_screen() && w.output == output;
         let fullscreen = !self.overview.open && self.windows.iter().any(covers_corner);
-        // The dialog, the screenshot overlay and the share picker hold the
-        // corner back too. The visit was still used up above, so the corner does not fire the
-        // moment they close.
+        // Whatever holds the corner back here, the visit was used up above, so
+        // the corner does not fire the moment that ends.
         if !self.config.overview.hot_corner
             || button_held
             || fullscreen

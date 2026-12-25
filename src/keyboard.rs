@@ -169,7 +169,7 @@ pub enum Action {
     SharePickRow {
         down: bool,
     },
-    /// Share the highlighted choice (Return, Space).
+    /// Share the highlighted choice (Return).
     SharePickConfirm,
     /// Close the share picker and share nothing (Escape).
     SharePickCancel,
@@ -675,9 +675,10 @@ fn screenshot_action(key: Key, mods: Mods) -> Option<Action> {
 }
 
 /// What a key does while the share picker takes the keys: Tab and the arrow
-/// keys move the highlight, Return and Space share it and Escape declines. As
+/// keys move the highlight, Return shares it and Escape declines. As
 /// everywhere, `Ctrl+Alt+Backspace` quits at once, and the virtual terminal,
-/// brightness and volume keys work. Everything else does nothing.
+/// brightness and volume keys work. Everything else does nothing, Space too:
+/// it is typed too often to be on its way to the app when the picker opens.
 fn share_action(key: Key, mods: Mods) -> Option<Action> {
     let forward = |forward: bool| Some(Action::SharePickMove { forward });
     match key {
@@ -685,7 +686,7 @@ fn share_action(key: Key, mods: Mods) -> Option<Action> {
         Key::SwitchVt(vt) => Some(Action::SwitchVt(vt)),
         Key::Command(command) => Some(Action::Run(command)),
         _ if mods.ctrl || mods.alt || mods.logo => None,
-        Key::Return | Key::Space => Some(Action::SharePickConfirm),
+        Key::Return => Some(Action::SharePickConfirm),
         Key::Escape => Some(Action::SharePickCancel),
         Key::Tab => forward(!mods.shift),
         Key::Arrow(Direction::Right) => forward(true),
@@ -2163,7 +2164,7 @@ mod tests {
         let row = |down| Some(Action::SharePickRow { down });
         let cases = [
             (RETURN, Key::Return, none(), Some(Action::SharePickConfirm)),
-            (SPACE, Key::Space, none(), Some(Action::SharePickConfirm)),
+            (SPACE, Key::Space, none(), None),
             (ESCAPE, Key::Escape, none(), Some(Action::SharePickCancel)),
             (TAB, Key::Tab, none(), forward(true)),
             (TAB, Key::Tab, shift(), forward(false)),
@@ -2205,6 +2206,16 @@ mod tests {
             b.key(SUPER, Key::Super, false, none()),
             Outcome::intercept(None)
         );
+    }
+
+    #[test]
+    fn super_held_while_the_share_picker_opens_and_is_used_is_no_tap() {
+        let mut b = Bindings::default();
+        b.key(SUPER, Key::Super, true, logo());
+        b.share = true;
+        b.key(A, Key::Char('a'), true, logo());
+        b.share = false;
+        assert_eq!(b.key(SUPER, Key::Super, false, none()).action, None);
     }
 
     #[test]

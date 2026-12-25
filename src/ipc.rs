@@ -16,7 +16,7 @@ use std::{
 
 use anyhow::{Context, anyhow};
 
-pub const USAGE: &str = "usage: rustwmctl night-light toggle|status | test key <key> [press|release|tap] | test pointer <x> <y> | test button left|right|middle [press|release|click] | test scroll <dy> | test output add <width>x<height>[@<scale>] | test output remove <name> | test state | share-pick [monitors] [windows] (used by rustwm-share-chooser)";
+pub const USAGE: &str = "usage: rustwmctl night-light toggle|status | test key <key> [press|release|tap] | test pointer <x> <y> | test button left|right|middle [press|release|click] | test scroll <dy> | test output add <width>x<height>[@<scale>] | test output remove <name> | test state";
 /// Replies that start with this are errors.
 pub const ERROR_PREFIX: &str = "error: ";
 
@@ -29,7 +29,8 @@ pub enum Request {
     NightLightStatus,
     /// Scripted input and state for tests, on the headless backend only.
     Test(TestRequest),
-    /// Let the user pick what to share.
+    /// Only for `rustwm-share-chooser`: it waits for as long as the user
+    /// takes, which `rustwmctl` does not.
     SharePick(ShareKinds),
 }
 
@@ -448,11 +449,13 @@ mod tests {
             "Window: copy of (bb) (aa)",
             "Window: notes (draft) (bb)",
             "Window:  (cc)",
+            "Monitor: DP-1 Dell (dd)",
         ];
         assert_eq!(chosen_line(&choices, &window("aa")), Some(choices[0]));
         assert_eq!(chosen_line(&choices, &window("bb")), Some(choices[1]));
         assert_eq!(chosen_line(&choices, &window("cc")), Some(choices[2]));
         assert_eq!(chosen_line(&choices, &window("draft")), None);
+        assert_eq!(chosen_line(&choices, &window("dd")), None);
         assert_eq!(chosen_line(&choices, &window("a")), None);
         assert_eq!(chosen_line(&choices, &SharePicked::Nothing), None);
     }

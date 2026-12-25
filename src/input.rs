@@ -546,7 +546,9 @@ impl State {
             }
             None if self.share_picker_open() => {
                 self.end_session_pointer_moved(pos);
-                self.share_picker_pointer_moved();
+                if pos != pointer.current_location() {
+                    self.share_picker_pointer_moved();
+                }
                 (pos, self.surface_under(pos))
             }
             None => {

@@ -165,6 +165,12 @@ impl EndSession {
         self.powered_on_at = Some(now);
     }
 
+    /// Whether the screen may still look black at `now`, so that input was
+    /// aimed at nothing the user could see.
+    pub fn just_woke(&self, now: Instant) -> bool {
+        just_woke(self.powered_on_at, now)
+    }
+
     /// Forgets where the panel was drawn, such as when the screen turned
     /// off: nothing of it can be hit until the next frame draws it again.
     pub fn forget_drawn(&mut self) {
@@ -344,7 +350,7 @@ impl State {
             return false;
         }
         // Still dark to the eye: the click is taken, but presses nothing.
-        if just_woke(self.end_session.powered_on_at, Instant::now()) {
+        if self.end_session.just_woke(Instant::now()) {
             info!("click on the end session dialog ignored right after the screen woke");
             return true;
         }

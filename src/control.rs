@@ -82,10 +82,9 @@ impl Drop for Connection {
     }
 }
 
-/// What becomes of a request.
 enum Answer {
     Now(String),
-    /// The share picker has the connection and answers when the user picks.
+    /// The share picker kept the connection and answers over it.
     Later,
 }
 

@@ -10,6 +10,7 @@
 use std::{
     io::{ErrorKind, Read},
     os::unix::net::UnixStream,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, anyhow, bail};
@@ -23,7 +24,7 @@ use smithay::{
     input::pointer::CursorImageStatus,
     output::Output,
     reexports::calloop::{Interest, Mode, PostAction, RegistrationToken, generic::Generic},
-    utils::{Logical, Point},
+    utils::{Logical, Point, Rectangle},
 };
 use tracing::{debug, info};
 
@@ -40,13 +41,17 @@ use crate::{
     },
 };
 
-/// Something that can be shared.
+/// How long the grid must have been on screen unchanged before anything on it
+/// can be shared. A key or click before that was meant for the app that had
+/// the focus, or for what was there before a choice went away.
+const SETTLE_TIME: Duration = Duration::from_millis(500);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Target {
-    /// The output with this name.
+    /// An output's name.
     Monitor(String),
-    /// `identifier` is the window's in ext-foreign-toplevel-list, which the
-    /// portal knows it by.
+    /// `identifier` is from ext-foreign-toplevel-list, the portal's name for
+    /// the window.
     Window { id: WindowId, identifier: String },
 }
 
@@ -59,32 +64,168 @@ impl Target {
     }
 }
 
-/// What is offered, and which one the keyboard is on.
+/// What the pointer has done since the grid last changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pointer {
+    /// Nothing: whatever is under it came there by itself, so it is neither
+    /// highlighted nor clickable.
+    Still,
+    /// It moved, but the keyboard or the wheel moved the highlight later.
+    Moved,
+    /// It moved last, so the choice under it is highlighted.
+    Leads,
+}
+
+/// The screen the grid is on and whether it wraps, which with the targets say
+/// where the tiles are, short of scrolling.
+type Place = (Rectangle<i32, Logical>, bool);
+
+/// The grid as the user last saw it.
+#[derive(Debug)]
+struct Drawn {
+    targets: Vec<Target>,
+    place: Place,
+    panel: Panel,
+    highlighted: Option<Target>,
+    /// When it was first drawn with these targets in this place.
+    since: Instant,
+}
+
+/// What is offered and what of it is picked out. Nothing is until the user
+/// does so, and only what was drawn is ever shared.
 #[derive(Debug)]
 struct Choices {
     targets: Vec<Target>,
-    selected: usize,
+    /// The one the keyboard is on.
+    selected: Option<Target>,
+    pointer: Pointer,
+    /// `None` until the grid is drawn, and again when it changes.
+    drawn: Option<Drawn>,
 }
 
 impl Choices {
-    /// Drops the targets that are gone. The selection stays on its target, or
-    /// goes to the next one, or the last, when that target is gone.
-    fn retain(&mut self, alive: impl Fn(&Target) -> bool) {
-        let gone_before = self.targets[..self.selected]
-            .iter()
-            .filter(|target| !alive(target))
-            .count();
-        self.targets.retain(|target| alive(target));
-        self.selected = (self.selected - gone_before).min(self.targets.len().saturating_sub(1));
-    }
-
-    /// Selects the next target or the previous one, round the ends.
-    fn step(&mut self, forward: bool) {
-        let len = self.targets.len();
-        if len > 0 {
-            self.selected = (self.selected + if forward { 1 } else { len - 1 }) % len;
+    fn new(targets: Vec<Target>) -> Self {
+        Self {
+            targets,
+            selected: None,
+            pointer: Pointer::Still,
+            drawn: None,
         }
     }
+
+    /// Drops the targets that are gone. When that or a new `place` moves the
+    /// tiles, the grid has to be drawn and settle again.
+    fn update(&mut self, alive: impl Fn(&Target) -> bool, place: Option<Place>) {
+        self.targets.retain(alive);
+        if let Some(drawn) = &self.drawn
+            && (drawn.targets != self.targets || Some(drawn.place) != place)
+        {
+            self.forget_drawn();
+        }
+    }
+
+    /// The user no longer sees the grid as it was drawn. The highlight stays
+    /// on its target, or goes with it, rather than moving to whatever is
+    /// under the pointer when the grid is drawn again.
+    fn forget_drawn(&mut self) {
+        let Some(drawn) = self.drawn.take() else {
+            return;
+        };
+        if self.pointer == Pointer::Leads {
+            self.selected = drawn.highlighted;
+        }
+        self.pointer = Pointer::Still;
+    }
+
+    /// `None` as well when the selected target is gone.
+    fn selected_index(&self) -> Option<usize> {
+        let selected = self.selected.as_ref()?;
+        self.targets.iter().position(|target| target == selected)
+    }
+
+    /// The one drawn highlighted when the pointer is over `hovered`.
+    fn highlighted(&self, hovered: Option<usize>) -> Option<usize> {
+        hovered
+            .filter(|_| self.pointer == Pointer::Leads)
+            .or_else(|| self.selected_index())
+    }
+
+    fn select(&mut self, index: usize) {
+        self.selected = self.targets.get(index).cloned();
+        if self.pointer == Pointer::Leads {
+            self.pointer = Pointer::Moved;
+        }
+    }
+
+    /// Selects the next target or the previous one, round the ends; from
+    /// nothing, the first or the last.
+    fn step(&mut self, forward: bool) {
+        let len = self.targets.len();
+        let index = match (self.selected_index(), forward) {
+            (Some(index), true) => (index + 1) % len,
+            (Some(index), false) => (index + len - 1) % len,
+            (None, true) => 0,
+            (None, false) => len.saturating_sub(1),
+        };
+        self.select(index);
+    }
+
+    /// Selects the target `steps` on, up to the ends.
+    fn scroll(&mut self, steps: f64) {
+        let last = self.targets.len().saturating_sub(1) as f64;
+        let from = self.selected_index().map_or(-1.0, |index| index as f64);
+        self.select((from + steps).clamp(0.0, last) as usize);
+    }
+
+    /// The grid was drawn at `now` as `panel`, with `highlighted`.
+    fn drew(&mut self, place: Place, panel: Panel, highlighted: Option<usize>, now: Instant) {
+        self.drawn = Some(Drawn {
+            targets: self.targets.clone(),
+            place,
+            panel,
+            highlighted: highlighted.and_then(|index| self.targets.get(index).cloned()),
+            since: self.drawn.as_ref().map_or(now, |drawn| drawn.since),
+        });
+    }
+
+    /// The grid as last drawn, once it has settled.
+    fn settled(&self, now: Instant) -> Option<&Drawn> {
+        self.drawn
+            .as_ref()
+            .filter(|drawn| now.saturating_duration_since(drawn.since) >= SETTLE_TIME)
+    }
+
+    /// What Return shares when the pointer is over `hovered`: the highlighted
+    /// target, if it was drawn highlighted.
+    fn confirmed(&self, hovered: Option<usize>, now: Instant) -> Option<&Target> {
+        let drawn = self.settled(now)?.highlighted.as_ref()?;
+        let highlighted = self.targets.get(self.highlighted(hovered)?)?;
+        (drawn == highlighted).then_some(highlighted)
+    }
+
+    /// What a click at `pos` in the layout does.
+    fn clicked(&self, pos: Point<f64, Logical>, now: Instant) -> Click {
+        let Some(drawn) = self.settled(now) else {
+            return Click::Nothing;
+        };
+        let (screen, _) = drawn.place;
+        match drawn.panel.hit_on_screen(pos - screen.loc.to_f64()) {
+            Hit::Outside => Click::Decline,
+            Hit::Entry(index) if self.pointer != Pointer::Still => {
+                Click::Share(drawn.targets[index].clone())
+            }
+            Hit::More(index) => Click::Select(index),
+            Hit::Entry(_) | Hit::Panel => Click::Nothing,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Click {
+    Share(Target),
+    Select(usize),
+    Decline,
+    Nothing,
 }
 
 fn heading(kinds: ShareKinds) -> &'static str {
@@ -126,9 +267,6 @@ pub struct SharePicker {
     /// Notices when they stop waiting.
     watch: RegistrationToken,
     output: Option<Output>,
-    /// Whether the pointer moved since the keyboard last moved the selection,
-    /// so the choice under it is highlighted, as in Alt+Tab.
-    hover: bool,
     /// Scrolling not yet turned into a step.
     scroll: f64,
     dim_id: Id,
@@ -140,9 +278,11 @@ pub struct SharePicker {
 pub struct SharePickerState {
     output: Option<String>,
     heading: &'static str,
-    selected: usize,
+    selected: Option<usize>,
     /// The one drawn highlighted, which Return shares.
-    highlighted: usize,
+    highlighted: Option<usize>,
+    /// Whether the grid has been on screen long enough to share from.
+    settled: bool,
     targets: Vec<TargetState>,
 }
 
@@ -191,14 +331,10 @@ impl State {
         info!(?kinds, choices = targets.len(), "share picker opened");
         self.share_picker = Some(SharePicker {
             kinds,
-            choices: Choices {
-                targets,
-                selected: 0,
-            },
+            choices: Choices::new(targets),
             stream,
             watch,
             output: self.active_output(),
-            hover: false,
             scroll: 0.0,
             dim_id: Id::new(),
             dim_commit: CommitCounter::default(),
@@ -288,7 +424,6 @@ impl State {
         self.refresh_pointer_focus();
     }
 
-    /// Closes the picker with nothing shared.
     pub fn cancel_share_picker(&mut self) {
         self.finish_share_picker(SharePicked::Nothing);
     }
@@ -300,14 +435,18 @@ impl State {
         let Some(mut picker) = self.share_picker.take() else {
             return;
         };
-        picker.choices.retain(|target| match target {
-            Target::Monitor(name) => self.space.outputs().any(|output| &output.name() == name),
-            Target::Window { id, identifier } => self
-                .window(*id)
-                .and_then(|window| window.foreign_toplevel.as_ref())
-                .is_some_and(|toplevel| &toplevel.identifier() == identifier),
-        });
         picker.output = self.overlay_output(picker.output);
+        let place = self.share_picker_place(picker.output.as_ref());
+        picker.choices.update(
+            |target| match target {
+                Target::Monitor(name) => self.output_named(name).is_some(),
+                Target::Window { id, identifier } => self
+                    .window(*id)
+                    .and_then(|window| window.foreign_toplevel.as_ref())
+                    .is_some_and(|toplevel| &toplevel.identifier() == identifier),
+            },
+            place,
+        );
         let empty = picker.choices.targets.is_empty();
         self.share_picker = Some(picker);
         if empty {
@@ -315,41 +454,36 @@ impl State {
         }
     }
 
-    /// Where the grid goes, and its output's place.
-    fn share_picker_panel(&self) -> Option<(Panel, Point<i32, Logical>)> {
+    fn share_picker_place(&self, output: Option<&Output>) -> Option<Place> {
+        let screen = self.space.output_geometry(output?)?;
+        Some((screen, self.config.switcher.wrap))
+    }
+
+    fn share_picker_panel(&self) -> Option<(Panel, Place)> {
         let picker = self.share_picker.as_ref()?;
-        let geometry = self.space.output_geometry(picker.output.as_ref()?)?;
+        let place = self.share_picker_place(picker.output.as_ref())?;
+        let (screen, wrap) = place;
         let panel = Panel::with_top(
             picker.choices.targets.len(),
-            picker.choices.selected,
-            (geometry.size.w, geometry.size.h),
-            self.config.switcher.wrap,
+            picker.choices.selected_index().unwrap_or(0),
+            (screen.size.w, screen.size.h),
+            wrap,
             TITLE_HEIGHT,
         );
-        Some((panel, geometry.loc))
+        Some((panel, place))
     }
 
     fn share_picker_hit(&self, pos: Point<f64, Logical>) -> Hit {
         self.share_picker_panel()
-            .map_or(Hit::Outside, |(panel, output)| {
-                panel.hit(pos - (output + panel.origin()).to_f64())
+            .map_or(Hit::Outside, |(panel, (screen, _))| {
+                panel.hit_on_screen(pos - screen.loc.to_f64())
             })
     }
 
-    /// The choice under the pointer, once the pointer has moved.
     fn share_picker_hovered(&self) -> Option<usize> {
-        self.share_picker.as_ref().filter(|picker| picker.hover)?;
         match self.share_picker_hit(self.seat.get_pointer()?.current_location()) {
             Hit::Entry(index) => Some(index),
             Hit::Outside | Hit::Panel | Hit::More(_) => None,
-        }
-    }
-
-    fn share_picker_select(&mut self, index: usize) {
-        if let Some(picker) = &mut self.share_picker {
-            picker.choices.selected = index;
-            picker.hover = false;
-            picker.scroll = 0.0;
         }
     }
 
@@ -357,7 +491,6 @@ impl State {
         self.refresh_share_picker();
         if let Some(picker) = &mut self.share_picker {
             picker.choices.step(forward);
-            picker.hover = false;
             picker.scroll = 0.0;
         }
     }
@@ -369,16 +502,19 @@ impl State {
         let Some((panel, _)) = self.share_picker_panel() else {
             return;
         };
-        if panel.rows() <= 1 {
-            self.share_picker_step(down);
-            return;
-        }
-        let Some(picker) = &self.share_picker else {
+        let Some(picker) = &mut self.share_picker else {
             return;
         };
-        let Choices { targets, selected } = &picker.choices;
-        if let Some(index) = row_target(targets.len(), *selected, panel.columns, down) {
-            self.share_picker_select(index);
+        let choices = &mut picker.choices;
+        picker.scroll = 0.0;
+        match choices.selected_index() {
+            Some(selected) if panel.rows() > 1 => {
+                let len = choices.targets.len();
+                if let Some(index) = row_target(len, selected, panel.columns, down) {
+                    choices.select(index);
+                }
+            }
+            _ => choices.step(down),
         }
     }
 
@@ -387,17 +523,15 @@ impl State {
     /// another: sharing the wrong window costs more than switching to it.
     pub fn share_picker_confirm(&mut self) {
         self.refresh_share_picker();
-        let hovered = self.share_picker_hovered();
-        if let Some(picker) = &self.share_picker {
-            self.share_picker_pick(hovered.unwrap_or(picker.choices.selected));
+        let now = Instant::now();
+        if self.end_session.just_woke(now) {
+            return;
         }
-    }
-
-    fn share_picker_pick(&mut self, index: usize) {
+        let hovered = self.share_picker_hovered();
         let target = self
             .share_picker
             .as_ref()
-            .and_then(|picker| picker.choices.targets.get(index));
+            .and_then(|picker| picker.choices.confirmed(hovered, now));
         if let Some(target) = target {
             self.finish_share_picker(target.picked());
         }
@@ -405,7 +539,15 @@ impl State {
 
     pub fn share_picker_pointer_moved(&mut self) {
         if let Some(picker) = &mut self.share_picker {
-            picker.hover = true;
+            picker.choices.pointer = Pointer::Leads;
+        }
+    }
+
+    /// The screen went dark or to another virtual terminal: the picker counts
+    /// as seen only once it is drawn again.
+    pub fn forget_drawn_share_picker(&mut self) {
+        if let Some(picker) = &mut self.share_picker {
+            picker.choices.forget_drawn();
         }
     }
 
@@ -415,12 +557,23 @@ impl State {
         if !self.share_picker_open() {
             return false;
         }
+        if button == BTN_RIGHT {
+            self.cancel_share_picker();
+            return true;
+        }
         self.refresh_share_picker();
-        match (button, self.share_picker_hit(pos)) {
-            (BTN_RIGHT, _) | (BTN_LEFT, Hit::Outside) => self.cancel_share_picker(),
-            (BTN_LEFT, Hit::Entry(index)) => self.share_picker_pick(index),
-            (BTN_LEFT, Hit::More(index)) => self.share_picker_select(index),
-            _ => {}
+        let now = Instant::now();
+        let Some(picker) = &mut self.share_picker else {
+            return true;
+        };
+        if button != BTN_LEFT || self.end_session.just_woke(now) {
+            return true;
+        }
+        match picker.choices.clicked(pos, now) {
+            Click::Share(target) => self.finish_share_picker(target.picked()),
+            Click::Select(index) => picker.choices.select(index),
+            Click::Decline => self.cancel_share_picker(),
+            Click::Nothing => {}
         }
         true
     }
@@ -436,9 +589,7 @@ impl State {
         };
         let steps = scroll_steps(&mut picker.scroll, delta);
         if steps != 0.0 {
-            let last = picker.choices.targets.len() - 1;
-            let index = (picker.choices.selected as f64 + steps).clamp(0.0, last as f64);
-            self.share_picker_select(index as usize);
+            picker.choices.scroll(steps);
         }
     }
 
@@ -467,10 +618,10 @@ impl State {
             return None;
         }
         let targets = picker.choices.targets.clone();
-        let selected = picker.choices.selected;
+        let selected = picker.choices.selected_index();
+        let highlighted = picker.choices.highlighted(self.share_picker_hovered());
         let heading = heading(picker.kinds);
-        let hovered = self.share_picker_hovered();
-        let (panel, _) = self.share_picker_panel()?;
+        let (panel, place) = self.share_picker_panel()?;
         let monitors = targets
             .iter()
             .filter(|target| matches!(target, Target::Monitor(_)))
@@ -486,10 +637,21 @@ impl State {
         let view = View {
             entries,
             selected,
-            hovered,
+            hovered: highlighted,
             heading: Some(heading.to_string()),
         };
-        Some(self.grid_elements(&view, &panel, shown, output))
+        let elements = self.grid_elements(&view, &panel, shown, output);
+        // The modal dialog covers the grid.
+        let seen = !elements.is_empty() && !self.end_session.is_modal();
+        if let Some(picker) = &mut self.share_picker {
+            if seen {
+                let now = Instant::now();
+                picker.choices.drew(place, panel, highlighted, now);
+            } else {
+                picker.choices.forget_drawn();
+            }
+        }
+        Some(elements)
     }
 
     fn output_named(&self, name: &str) -> Option<&Output> {
@@ -537,8 +699,8 @@ impl State {
 
     pub fn share_picker_state(&self) -> Option<SharePickerState> {
         let picker = self.share_picker.as_ref()?;
-        let selected = picker.choices.selected;
-        let targets = picker.choices.targets.iter().map(|target| match target {
+        let choices = &picker.choices;
+        let targets = choices.targets.iter().map(|target| match target {
             Target::Monitor(name) => TargetState {
                 kind: "monitor",
                 name: name.clone(),
@@ -551,8 +713,9 @@ impl State {
         Some(SharePickerState {
             output: picker.output.as_ref().map(Output::name),
             heading: heading(picker.kinds),
-            selected,
-            highlighted: self.share_picker_hovered().unwrap_or(selected),
+            selected: choices.selected_index(),
+            highlighted: choices.highlighted(self.share_picker_hovered()),
+            settled: choices.settled(Instant::now()).is_some(),
             targets: targets.collect(),
         })
     }
@@ -562,67 +725,253 @@ impl State {
 mod tests {
     use super::*;
 
-    fn choices(names: &[&str], selected: usize) -> Choices {
-        Choices {
-            targets: names
-                .iter()
-                .map(|name| Target::Monitor(name.to_string()))
-                .collect(),
-            selected,
+    fn target(name: &str) -> Target {
+        Target::Monitor(name.to_string())
+    }
+
+    const PLACE: ((i32, i32), bool) = ((1920, 1080), true);
+
+    fn place() -> Place {
+        (Rectangle::from_size(PLACE.0.into()), PLACE.1)
+    }
+
+    fn panel(choices: &Choices) -> Panel {
+        let selected = choices.selected_index().unwrap_or(0);
+        let (screen, wrap) = PLACE;
+        Panel::with_top(choices.targets.len(), selected, screen, wrap, TITLE_HEIGHT)
+    }
+
+    /// The middle of the tile at `index`.
+    fn tile(choices: &Choices, index: usize) -> Point<f64, Logical> {
+        let panel = panel(choices);
+        let thumb = panel.thumb_box(index - panel.first).to_f64();
+        panel.origin().to_f64() + thumb.loc + thumb.size.downscale(2.0).to_point()
+    }
+
+    fn draw(choices: &mut Choices, hovered: Option<usize>, now: Instant) {
+        let highlighted = choices.highlighted(hovered);
+        choices.drew(place(), panel(choices), highlighted, now);
+    }
+
+    /// Choices drawn long enough ago to have settled at the returned time.
+    fn settled(names: &[&str]) -> (Choices, Instant) {
+        let mut choices = Choices::new(names.iter().map(|name| target(name)).collect());
+        let opened = Instant::now();
+        draw(&mut choices, None, opened);
+        (choices, opened + SETTLE_TIME)
+    }
+
+    fn close(choices: &mut Choices, gone: &str) {
+        choices.update(|t| *t != target(gone), Some(place()));
+    }
+
+    fn share(name: &str) -> Click {
+        Click::Share(target(name))
+    }
+
+    #[test]
+    fn nothing_is_picked_out_at_first() {
+        let (mut choices, now) = settled(&["a", "b"]);
+        // The pointer happens to be over a tile.
+        assert_eq!(choices.highlighted(Some(1)), None);
+        assert_eq!(choices.confirmed(Some(1), now), None);
+        assert_eq!(choices.clicked(tile(&choices, 1), now), Click::Nothing);
+        choices.pointer = Pointer::Leads;
+        assert_eq!(choices.clicked(tile(&choices, 1), now), share("b"));
+        draw(&mut choices, Some(1), now);
+        assert_eq!(choices.confirmed(Some(1), now), Some(&target("b")));
+    }
+
+    #[test]
+    fn nothing_is_shared_before_the_grid_was_drawn_and_settled() {
+        let mut choices = Choices::new(vec![target("a"), target("b")]);
+        choices.step(true);
+        choices.pointer = Pointer::Moved;
+        let pos = tile(&choices, 0);
+        let opened = Instant::now();
+        let late = opened + 10 * SETTLE_TIME;
+        assert_eq!(choices.confirmed(None, late), None);
+        assert_eq!(choices.clicked(pos, late), Click::Nothing);
+        assert_eq!(choices.clicked((1.0, 1.0).into(), late), Click::Nothing);
+
+        draw(&mut choices, None, opened);
+        let early = opened + SETTLE_TIME - Duration::from_millis(1);
+        draw(&mut choices, None, early);
+        assert_eq!(choices.confirmed(None, early), None);
+        assert_eq!(choices.clicked(pos, early), Click::Nothing);
+        assert_eq!(choices.clicked((1.0, 1.0).into(), early), Click::Nothing);
+
+        let now = opened + SETTLE_TIME;
+        assert_eq!(choices.confirmed(None, now), Some(&target("a")));
+        assert_eq!(choices.clicked(pos, now), share("a"));
+        assert_eq!(choices.clicked((1.0, 1.0).into(), now), Click::Decline);
+    }
+
+    #[test]
+    fn a_highlight_is_shared_only_once_drawn() {
+        let (mut choices, now) = settled(&["a", "b"]);
+        choices.step(true);
+        assert_eq!(choices.confirmed(None, now), None);
+        draw(&mut choices, None, now);
+        assert_eq!(choices.confirmed(None, now), Some(&target("a")));
+        choices.step(true);
+        assert_eq!(choices.confirmed(None, now), None);
+        // The pointer went on to another tile since the last frame.
+        choices.pointer = Pointer::Leads;
+        draw(&mut choices, Some(0), now);
+        assert_eq!(choices.confirmed(Some(1), now), None);
+    }
+
+    #[test]
+    fn a_selected_target_that_goes_takes_the_selection_along() {
+        for index in 0..3 {
+            let names = ["a", "b", "c"];
+            let (mut choices, now) = settled(&names);
+            choices.select(index);
+            draw(&mut choices, None, now);
+            close(&mut choices, names[index]);
+            assert_eq!(choices.highlighted(None), None);
+            assert_eq!(choices.confirmed(None, now), None);
+            draw(&mut choices, None, now);
+            assert_eq!(choices.confirmed(None, now + SETTLE_TIME), None);
         }
     }
 
-    /// The names left without `gone`, and the selected one.
-    fn without(mut choices: Choices, gone: &[&str]) -> (Vec<String>, Option<String>) {
-        choices.retain(
-            |target| !matches!(target, Target::Monitor(name) if gone.contains(&name.as_str())),
-        );
-        let names: Vec<String> = choices
-            .targets
-            .iter()
-            .map(|target| match target {
-                Target::Monitor(name) => name.clone(),
-                Target::Window { identifier, .. } => identifier.clone(),
-            })
-            .collect();
-        let selected = names.get(choices.selected).cloned();
-        (names, selected)
+    #[test]
+    fn the_selection_stays_on_its_target() {
+        for gone in ["a", "c"] {
+            let (mut choices, now) = settled(&["a", "b", "c"]);
+            choices.select(1);
+            draw(&mut choices, None, now);
+            close(&mut choices, gone);
+            assert_eq!(choices.selected, Some(target("b")));
+            // Shared only after the changed grid has settled too.
+            assert_eq!(choices.confirmed(None, now), None);
+            draw(&mut choices, None, now);
+            assert_eq!(choices.confirmed(None, now), None);
+            let now = now + SETTLE_TIME;
+            assert_eq!(choices.confirmed(None, now), Some(&target("b")));
+        }
     }
 
     #[test]
-    fn the_selection_follows_its_target() {
-        let selected = |index, gone| without(choices(&["a", "b", "c"], index), gone).1;
-        assert_eq!(selected(1, &["a"]).as_deref(), Some("b"));
-        assert_eq!(selected(1, &["c"]).as_deref(), Some("b"));
-        assert_eq!(selected(2, &["a", "b"]).as_deref(), Some("c"));
+    fn a_target_that_goes_from_under_the_pointer_leaves_nothing_to_share() {
+        let (mut choices, now) = settled(&["a", "b", "c"]);
+        choices.select(0);
+        choices.pointer = Pointer::Leads;
+        draw(&mut choices, Some(1), now);
+        let pos = tile(&choices, 1);
+        close(&mut choices, "b");
+        assert_eq!(choices.clicked(pos, now), Click::Nothing);
+        draw(&mut choices, Some(1), now);
+        // Neither what is now under the pointer nor what the keyboard was on.
+        let now = now + SETTLE_TIME;
+        assert_eq!(choices.highlighted(Some(1)), None);
+        assert_eq!(choices.confirmed(Some(1), now), None);
+        assert_eq!(choices.clicked(tile(&choices, 1), now), Click::Nothing);
+        choices.pointer = Pointer::Leads;
+        assert_eq!(choices.clicked(tile(&choices, 1), now), share("c"));
     }
 
     #[test]
-    fn a_selected_target_that_goes_leaves_the_next_one() {
-        let selected = |index, gone| without(choices(&["a", "b", "c"], index), gone).1;
-        assert_eq!(selected(1, &["b"]).as_deref(), Some("c"));
-        assert_eq!(selected(1, &["a", "b"]).as_deref(), Some("c"));
-        assert_eq!(selected(2, &["c"]).as_deref(), Some("b"));
+    fn the_highlight_under_the_pointer_stays_on_its_target() {
+        let (mut choices, now) = settled(&["a", "b", "c"]);
+        choices.pointer = Pointer::Leads;
+        draw(&mut choices, Some(1), now);
+        close(&mut choices, "a");
+        // The pointer is over "c" now.
+        assert_eq!(choices.highlighted(Some(1)), Some(0));
+        assert_eq!(choices.selected, Some(target("b")));
+    }
+
+    #[test]
+    fn another_place_on_screen_has_to_settle_too() {
+        let (mut choices, now) = settled(&["a", "b"]);
+        choices.pointer = Pointer::Moved;
+        let pos = tile(&choices, 0);
+        choices.update(|_| true, Some(place()));
+        assert_eq!(choices.clicked(pos, now), share("a"));
+        let elsewhere = Rectangle::new((1920, 0).into(), PLACE.0.into());
+        choices.update(|_| true, Some((elsewhere, true)));
+        assert_eq!(choices.clicked(pos, now), Click::Nothing);
+    }
+
+    #[test]
+    fn a_window_that_closes_on_a_dark_screen_leaves_nothing_to_share() {
+        let (mut choices, now) = settled(&["a", "b", "c"]);
+        choices.pointer = Pointer::Leads;
+        draw(&mut choices, Some(1), now);
+        choices.forget_drawn();
+        assert_eq!(choices.confirmed(Some(1), now), None);
+        close(&mut choices, "b");
+        draw(&mut choices, Some(1), now);
+        assert_eq!(choices.confirmed(Some(1), now + SETTLE_TIME), None);
+    }
+
+    #[test]
+    fn clicks_follow_the_grid_as_it_was_drawn() {
+        let names: Vec<String> = (0..100).map(|n| n.to_string()).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let (mut choices, now) = settled(&names);
+        choices.pointer = Pointer::Moved;
+        let pos = tile(&choices, 0);
+        choices.select(99);
+        assert!(panel(&choices).first > 0);
+        assert_eq!(choices.clicked(pos, now), share("0"));
+        // Scrolling is the user's own doing, so nothing has to settle again.
+        draw(&mut choices, None, now);
+        let first = panel(&choices).first;
+        let pos = tile(&choices, first);
+        assert_eq!(choices.clicked(pos, now), share(names[first]));
     }
 
     #[test]
     fn every_target_can_go() {
-        let (names, selected) = without(choices(&["a", "b"], 1), &["a", "b"]);
-        assert!(names.is_empty());
-        assert_eq!(selected, None);
+        let (mut choices, now) = settled(&["a"]);
+        choices.step(true);
+        draw(&mut choices, None, now);
+        close(&mut choices, "a");
+        assert!(choices.targets.is_empty());
+        assert_eq!(choices.confirmed(None, now), None);
     }
 
     #[test]
-    fn stepping_wraps_round() {
-        let mut choices = choices(&["a", "b", "c"], 0);
+    fn stepping_starts_at_an_end_and_wraps_round() {
+        let (mut choices, _) = settled(&["a", "b", "c"]);
         let mut step = |forward| {
             choices.step(forward);
-            choices.selected
+            choices.selected_index()
         };
-        assert_eq!(step(false), 2);
-        assert_eq!(step(true), 0);
-        assert_eq!(step(true), 1);
-        assert_eq!(step(false), 0);
+        assert_eq!(step(true), Some(0));
+        assert_eq!(step(false), Some(2));
+        assert_eq!(step(true), Some(0));
+        assert_eq!(step(true), Some(1));
+        let (mut choices, _) = settled(&["a", "b", "c"]);
+        choices.step(false);
+        assert_eq!(choices.selected_index(), Some(2));
+    }
+
+    #[test]
+    fn scrolling_stops_at_the_ends() {
+        let (mut choices, _) = settled(&["a", "b", "c"]);
+        let mut scroll = |steps| {
+            choices.scroll(steps);
+            choices.selected_index()
+        };
+        assert_eq!(scroll(1.0), Some(0));
+        assert_eq!(scroll(1.0), Some(1));
+        assert_eq!(scroll(9.0), Some(2));
+        assert_eq!(scroll(-9.0), Some(0));
+    }
+
+    #[test]
+    fn the_keyboard_takes_the_highlight_from_the_pointer() {
+        let (mut choices, now) = settled(&["a", "b", "c"]);
+        choices.pointer = Pointer::Leads;
+        choices.step(true);
+        assert_eq!(choices.highlighted(Some(2)), Some(0));
+        // A click still picks what it points at.
+        assert_eq!(choices.clicked(tile(&choices, 2), now), share("c"));
     }
 
     #[test]

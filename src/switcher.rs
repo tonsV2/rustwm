@@ -202,8 +202,8 @@ impl Entry {
 pub struct View {
     pub entries: Vec<Entry>,
     /// The entry Alt+Tab and the arrow keys moved to, which releasing Alt
-    /// picks.
-    pub selected: usize,
+    /// picks; `None` when nothing is picked out yet.
+    pub selected: Option<usize>,
     /// The entry under the pointer, which a click picks.
     pub hovered: Option<usize>,
     /// A line above the grid, in the room of [`Panel::with_top`].
@@ -213,8 +213,8 @@ pub struct View {
 impl View {
     /// The entry drawn highlighted, with its title under the row: the one
     /// under the pointer, or else the selected one.
-    fn highlighted(&self) -> usize {
-        self.hovered.unwrap_or(self.selected)
+    fn highlighted(&self) -> Option<usize> {
+        self.hovered.or(self.selected)
     }
 }
 
@@ -535,8 +535,7 @@ impl State {
         };
         let screen = (geometry.size.w, geometry.size.h);
         let panel = Panel::new(len, selected, screen, self.config.switcher.wrap);
-        let origin = geometry.loc + panel.origin();
-        panel.hit(pos - origin.to_f64())
+        panel.hit_on_screen(pos - geometry.loc.to_f64())
     }
 
     /// Ends a pointer grab before the switcher changes focus, closing the
@@ -611,7 +610,7 @@ impl State {
         }
         Some(View {
             entries,
-            selected,
+            selected: Some(selected),
             hovered,
             heading: None,
         })
@@ -626,12 +625,15 @@ impl State {
         let Some(view) = self.switcher_view() else {
             return Vec::new();
         };
+        let Some((windows, selected)) = self.focus.switch_position() else {
+            return Vec::new();
+        };
         let Some(geometry) = self.space.output_geometry(output) else {
             return Vec::new();
         };
         let panel = Panel::new(
-            view.entries.len(),
-            view.selected,
+            windows,
+            selected,
             (geometry.size.w, geometry.size.h),
             self.config.switcher.wrap,
         );
@@ -1067,8 +1069,13 @@ impl Panel {
         ))
     }
 
+    /// What is at `pos`, relative to the screen's top left corner.
+    pub(crate) fn hit_on_screen(&self, pos: Point<f64, Logical>) -> Hit {
+        self.hit(pos - self.origin().to_f64())
+    }
+
     /// What is at `pos`, relative to the panel's top left corner.
-    pub(crate) fn hit(&self, pos: Point<f64, Logical>) -> Hit {
+    fn hit(&self, pos: Point<f64, Logical>) -> Hit {
         let inside = |r: Rectangle<i32, Logical>| r.to_f64().contains(pos);
         if !inside(Rectangle::from_size((self.width, self.height).into())) {
             return Hit::Outside;
@@ -1083,7 +1090,7 @@ impl Panel {
             .map_or(Hit::Panel, |(_, nearest)| Hit::More(nearest))
     }
 
-    fn thumb_box(&self, slot: usize) -> Rectangle<i32, Logical> {
+    pub(crate) fn thumb_box(&self, slot: usize) -> Rectangle<i32, Logical> {
         let tile = self.tile(slot);
         Rectangle::new(
             tile.loc + Point::from((TILE_PADDING, TILE_PADDING)),
@@ -1245,9 +1252,9 @@ fn draw(
     for slot in 0..panel.count {
         let entry = &view.entries[panel.first + slot];
         let index = panel.first + slot;
-        let fill = if index == view.highlighted() {
+        let fill = if Some(index) == view.highlighted() {
             Some(HIGHLIGHT)
-        } else if index == view.selected {
+        } else if Some(index) == view.selected {
             Some(SELECTION_MARK)
         } else {
             None
@@ -1374,7 +1381,8 @@ fn draw(
         );
     }
 
-    if let (Some(font), Some(entry)) = (font, view.entries.get(view.highlighted())) {
+    if let (Some(font), Some(entry)) = (font, view.highlighted().and_then(|i| view.entries.get(i)))
+    {
         let style = TextStyle {
             size: TITLE_SIZE * s,
             color: TEXT_COLOR,
@@ -1748,7 +1756,7 @@ mod tests {
                     title: format!("Window {i}"),
                 })
                 .collect(),
-            selected,
+            selected: Some(selected),
             hovered: None,
             heading: None,
         }
@@ -1829,6 +1837,8 @@ mod tests {
         let panel = Panel::with_top(9, 0, (1920, 1080), true, TITLE_HEIGHT);
         assert_eq!(panel.height, plain.height + TITLE_HEIGHT);
         assert_eq!(panel.title_middle(), plain.title_middle() + TITLE_HEIGHT);
+        let arrow_middle = plain.arrow_middle() + TITLE_HEIGHT as f32;
+        assert_eq!(panel.arrow_middle(), arrow_middle);
         for slot in 0..9 {
             let tile = panel.tile(slot);
             let below = Point::from((0, TITLE_HEIGHT));
