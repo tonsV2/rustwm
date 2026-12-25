@@ -13,6 +13,7 @@
 | `src/state.rs` | Compositor state and focus/layout plumbing |
 | `src/window.rs` | Managed window and its configure logic |
 | `src/input.rs` | Routes input events to bindings and clients |
+| `src/swipe.rs` | Three-finger touchpad swipes: recognising one and what it does (no Smithay, unit tested) |
 | `src/handlers/` | Smithay protocol handlers (compositor, xdg-shell, layer-shell, seat, clipboard, session lock, idle, output power, virtual keyboard and pointer, ...); `wlr_foreign_toplevel.rs` lists the windows for taskbars and carries out what they ask |
 | `src/fade.rs` | The screen fading to black before the lock and back on input |
 | `src/switcher.rs` | Alt+Tab switcher: thumbnails, icons and text (fontdue, font from fontconfig) |
