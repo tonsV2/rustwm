@@ -13,7 +13,7 @@
 | `src/state.rs` | Compositor state and focus/layout plumbing |
 | `src/window.rs` | Managed window and its configure logic |
 | `src/input.rs` | Routes input events to bindings and clients |
-| `src/handlers/` | Smithay protocol handlers (compositor, xdg-shell, layer-shell, seat, clipboard, session lock, idle, output power, virtual keyboard and pointer, ...); `wlr_foreign_toplevel.rs` lists the windows for taskbars and carries out what they ask |
+| `src/handlers/` | Smithay protocol handlers (compositor, xdg-shell, layer-shell, seat, clipboard, session lock, idle, output power, virtual keyboard and pointer, ...); `wlr_foreign_toplevel.rs` lists the windows for taskbars and carries out what they ask, and `ext_workspace.rs` does the same with the desktops for panels |
 | `src/fade.rs` | The screen fading to black before the lock and back on input |
 | `src/switcher.rs` | Alt+Tab switcher: thumbnails, icons and text (fontdue, font from fontconfig) |
 | `src/overview.rs` | The Super tap overview: window previews, date, and the application and file search |
@@ -43,3 +43,4 @@
 | `src/bin/rustwmctl.rs` | `rustwmctl night-light toggle\|status` and `rustwmctl test ...`, the control socket's client |
 | `src/gamma.rs` | Writes the night light into the display controller's gamma table (hardware backend only) |
 | `examples/window_icon.rs` | A test client whose window sets its icon as pixels, then by name, then none |
+| `examples/workspaces.rs` | A test client that prints the desktops rustwm lists for panels, or switches to one |

@@ -77,6 +77,10 @@ kill %1
 
 `cargo run --example window_icon` is a client whose window sets an icon as pixels, then one from the icon theme by name, then none, 5 seconds each.
 
+`cargo run --example workspaces` is a client that prints the listed desktops, the current one in brackets, and the number of outputs every time they change. `--activate <n>` switches to a listed desktop instead and exits, `--no-commit` leaves out the commit that makes the switch happen, and `--late-outputs` binds the outputs only after the desktops.
+
+To test the panel, give `RUSTWM_TEST_CONFIG` a config with `panel.command = "rustwm-panel"`. `rustwm-panel` writes the config it starts Waybar with to `$XDG_RUNTIME_DIR/rustwm/waybar.jsonc`, so set `XDG_RUNTIME_DIR` to a scratch directory of your own (mode 700) to leave the file of a session you are sitting in alone.
+
 Use the checkout's `target/debug/rustwmctl`, which knows the test requests, rather than an older installed one. xwayland-satellite starts as usual on a free X display, so X11 apps can be tested too; it stops with rustwm.
 
 ## Running on the hardware
@@ -102,4 +106,4 @@ A second `gnome-keyring-daemon` on the private bus does not help: `--start` find
 
 ## Protocols
 
-xdg-shell (offering full screen and minimize in `wm_capabilities`), wlr-layer-shell, clipboard and primary selection, ext and wlr data control, linux-dmabuf, viewporter, fractional scale, single-pixel buffers, alpha modifier, content type, cursor shape, xdg-decoration (the compositor draws no decorations), xdg-activation, xdg-system-bell, xdg-dialog, xdg-toplevel-icon, ext-session-lock, ext-idle-notify, idle-inhibit, keyboard-shortcuts-inhibit, relative pointer, pointer constraints, security-context, wlr-output-power-management, virtual-keyboard, wlr-virtual-pointer, ext-foreign-toplevel-list, wlr-foreign-toplevel-management, wlr-screencopy and ext-image-copy-capture. X11 apps run through [xwayland-satellite](https://github.com/Supreeeme/xwayland-satellite), which rustwm starts on a free display when it is installed.
+xdg-shell (offering full screen and minimize in `wm_capabilities`), wlr-layer-shell, clipboard and primary selection, ext and wlr data control, linux-dmabuf, viewporter, fractional scale, single-pixel buffers, alpha modifier, content type, cursor shape, xdg-decoration (the compositor draws no decorations), xdg-activation, xdg-system-bell, xdg-dialog, xdg-toplevel-icon, ext-session-lock, ext-idle-notify, idle-inhibit, keyboard-shortcuts-inhibit, relative pointer, pointer constraints, security-context, wlr-output-power-management, virtual-keyboard, wlr-virtual-pointer, ext-foreign-toplevel-list, wlr-foreign-toplevel-management, ext-workspace, wlr-screencopy and ext-image-copy-capture. X11 apps run through [xwayland-satellite](https://github.com/Supreeeme/xwayland-satellite), which rustwm starts on a free display when it is installed.

@@ -3,6 +3,7 @@
 
 mod capture;
 mod compositor;
+mod ext_workspace;
 mod foreign_toplevel;
 mod idle;
 mod layer_shell;
@@ -55,6 +56,7 @@ use smithay::{
 };
 use tracing::info;
 
+pub use ext_workspace::ExtWorkspaceState;
 pub use idle::IdleNotifyState;
 pub use layer_shell::handle_commit as handle_layer_commit;
 pub use output_power::OutputPowerState;

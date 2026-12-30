@@ -77,8 +77,8 @@ use crate::{
     focus::{FocusHistory, WindowId},
     group::Groups,
     handlers::{
-        IdleNotifyState, OutputPowerState, ScreenLock, ToplevelIconManager, VirtualKeyboards,
-        VirtualPointers, WlrForeignToplevelState,
+        ExtWorkspaceState, IdleNotifyState, OutputPowerState, ScreenLock, ToplevelIconManager,
+        VirtualKeyboards, VirtualPointers, WlrForeignToplevelState,
     },
     headless::HeadlessData,
     icon::WindowIcon,
@@ -203,6 +203,8 @@ pub struct State {
     pub foreign_toplevel_list: ForeignToplevelListState,
     /// The same windows for taskbars, which can also control them.
     pub wlr_foreign_toplevel: WlrForeignToplevelState,
+    /// The desktops for panels, which can also switch between them.
+    pub ext_workspace: ExtWorkspaceState,
     pub session_lock_state: SessionLockManagerState,
     pub idle_notify: IdleNotifyState,
     #[allow(dead_code)]
@@ -338,6 +340,7 @@ impl State {
         let foreign_toplevel_list =
             ForeignToplevelListState::new_with_filter::<Self>(&dh, crate::security::is_privileged);
         let wlr_foreign_toplevel = WlrForeignToplevelState::new(&dh);
+        let ext_workspace = ExtWorkspaceState::new(&dh);
         let session_lock_state =
             SessionLockManagerState::new::<Self, _>(&dh, crate::security::is_privileged);
         let idle_notify = IdleNotifyState::new(&dh);
@@ -406,6 +409,7 @@ impl State {
             image_copy_state,
             foreign_toplevel_list,
             wlr_foreign_toplevel,
+            ext_workspace,
             session_lock_state,
             idle_notify,
             idle_inhibit_state,
@@ -466,7 +470,9 @@ impl State {
         self.update_idle_inhibit();
         self.end_session_after_dispatch();
         self.carry_out_taskbar_requests();
+        self.carry_out_workspace_requests();
         self.refresh_taskbars();
+        self.refresh_workspaces();
         if let Err(err) = self.display_handle.flush_clients() {
             warn!(%err, "failed to flush clients");
         }
