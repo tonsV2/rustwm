@@ -103,7 +103,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         manager.commit();
     }
     // The switch happens after the first reply is sent, and its events come
-    // before the second.
+    // before the second, unless another client switched less than 50 ms ago:
+    // then it happens a little later, after this client has gone.
     queue.roundtrip(&mut client)?;
     queue.roundtrip(&mut client)?;
     manager.stop();

@@ -30,16 +30,16 @@ use smithay::reexports::{
         backend::ClientId, protocol::wl_output::WlOutput,
     },
 };
-use tracing::{info, warn};
+use tracing::{debug, warn};
 
 use crate::{desktops::Desktop, state::State};
 
 const VERSION: u32 = 1;
 
-/// How often clients may switch desktop. Far above the pace of clicks, but a
-/// client flooding requests no longer stalls the compositor, nor floods the
-/// windows it hides and shows with events until their buffers overflow and
-/// they are disconnected.
+/// How often clients may switch desktop. Far above the pace of clicks, but it
+/// keeps a client that sends many requests from flooding the windows it hides
+/// and shows with events until their buffers overflow and they are
+/// disconnected.
 const SWITCH_INTERVAL: Duration = Duration::from_millis(50);
 
 /// The clients listening, and the switch they asked for.
@@ -113,6 +113,11 @@ struct SwitchRequest {
 }
 
 impl SwitchRequest {
+    /// Waits with `desktop`, instead of any other waiting.
+    fn ask(&mut self, desktop: Desktop) {
+        self.waiting = Some(desktop);
+    }
+
     /// When the next switch may happen, or `None` if it may now.
     fn due(&self, now: Instant) -> Option<Instant> {
         let due = self.last? + SWITCH_INTERVAL;
@@ -303,7 +308,7 @@ impl State {
             return;
         }
         if let Some(desktop) = self.ext_workspace.request.take(now) {
-            info!(
+            debug!(
                 desktop = desktop.number(),
                 "desktop activated by a workspace client"
             );
@@ -393,8 +398,10 @@ impl Dispatch<ExtWorkspaceManagerV1, ()> for State {
                     .ext_workspace
                     .manager(manager)
                     .and_then(|m| m.batch.commit());
-                if committed.is_some() && !state.workspace_requests_blocked() {
-                    state.ext_workspace.request.waiting = committed;
+                if let Some(desktop) = committed
+                    && !state.workspace_requests_blocked()
+                {
+                    state.ext_workspace.request.ask(desktop);
                 }
             }
             ext_workspace_manager_v1::Request::Stop => {
@@ -557,12 +564,12 @@ mod tests {
         assert_eq!(request.take(start), None);
         assert_eq!(request.due(start), None);
 
-        request.waiting = Some(desktop(2));
+        request.ask(desktop(2));
         assert_eq!(request.take(start), Some(desktop(2)));
         assert_eq!(request.take(start), None);
 
-        request.waiting = Some(desktop(3));
-        request.waiting = Some(desktop(4));
+        request.ask(desktop(3));
+        request.ask(desktop(4));
         let soon = start + SWITCH_INTERVAL / 2;
         let due = start + SWITCH_INTERVAL;
         assert_eq!(request.due(soon), Some(due));

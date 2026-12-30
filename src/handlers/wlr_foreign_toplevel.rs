@@ -42,9 +42,9 @@ const VERSION: u32 = 3;
 const FULLSCREEN_SINCE: u32 = 2;
 
 /// How often taskbar requests may change one window. Far above the pace of
-/// clicks, but a client flooding requests no longer stalls the compositor,
-/// nor floods the window's own client with focus and configure events until
-/// its buffer overflows and it is disconnected.
+/// clicks, but it keeps a client that sends many requests from flooding the
+/// window's own client with focus and configure events until its buffer
+/// overflows and it is disconnected.
 const REQUEST_INTERVAL: Duration = Duration::from_millis(50);
 
 /// The taskbars listening, and what each was told about every window.
