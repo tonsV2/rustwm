@@ -195,7 +195,8 @@ fn save(job: Job) -> anyhow::Result<Saved> {
 }
 
 impl State {
-    /// Saves what the output under the pointer shows, without the pointer.
+    /// Saves what the output under the pointer shows, without the pointer
+    /// and the level or desktop indicator.
     pub fn screenshot_screen(&mut self) {
         let under_pointer = self
             .seat
@@ -211,6 +212,7 @@ impl State {
         let Some(region) = capture::output_rect(&output) else {
             return;
         };
+        self.hide_indicator();
         let subject = Subject::Region {
             output: &output,
             region,

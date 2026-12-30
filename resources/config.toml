@@ -77,6 +77,8 @@ fade_ms = 10000
 # After a brightness or volume key, show the new level near the bottom of
 # the screen. Turn off if you run your own indicator, such as swayosd.
 enabled = true
+# After a desktop switch, show the desktops in use and which one this is, for a second on every monitor.
+desktops = true
 
 [panel]
 # "top" or "bottom".

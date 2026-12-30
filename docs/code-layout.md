@@ -27,7 +27,7 @@
 | `src/commands.rs` | Runs the brightness and volume key commands |
 | `src/capture/` | Screen capture protocols (wlr-screencopy, ext-image-copy-capture) for screenshots and sharing the screen or a window; drawn in `src/handlers/capture.rs`, with the window list in `src/handlers/foreign_toplevel.rs` |
 | `src/screenshot/` | The screenshots rustwm takes itself: encoding them and the notification (`mod.rs`), the directory and file names (`file.rs`), pasting them from the clipboard (`clipboard.rs`), and the overlay to select an area, a screen or a window: selecting (`machine.rs`, no Smithay, unit tested), drawing and geometry (`draw.rs`, no Smithay, unit tested) and its input and rendering (`overlay.rs`); drawn in `src/handlers/capture.rs` |
-| `src/osd.rs` | On-screen brightness and volume indicator |
+| `src/osd.rs` | On-screen indicator: the level after a brightness or volume key, and the desktops after a switch |
 | `src/reload.rs` | Applies the config file again when it is saved |
 | `src/config_edit.rs` | `rustwm config get\|set\|unset\|path`: reads and edits `config.toml` keeping its formatting (`toml_edit`), checks it with `Config::parse` and replaces it atomically (no Smithay, unit tested); the arguments are parsed in `src/main.rs` |
 | `resources/rustwm-settings` | The settings window (Python, GTK 4 and libadwaita), which reads and writes through `rustwm config`; its logic is tested in `tests/test_rustwm_settings.py` |

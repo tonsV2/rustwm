@@ -425,8 +425,13 @@ def pages():
                 "": [
                     Switch(
                         "osd.enabled",
-                        "On-screen display",
+                        "Brightness and volume level",
                         "Show the level after a brightness or volume key",
+                    ),
+                    Switch(
+                        "osd.desktops",
+                        "Desktop indicator",
+                        "Show which desktop this is after switching",
                     ),
                     Switch(
                         "overview.hot_corner",

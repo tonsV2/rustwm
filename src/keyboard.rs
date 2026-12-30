@@ -169,6 +169,9 @@ pub enum Action {
     /// Show another desktop (Super+1 to Super+9, Ctrl+Super+Left and
     /// Ctrl+Super+Right).
     SwitchDesktop(Desktop),
+    /// Show which desktop this is without switching (Ctrl+Super+Left on the
+    /// first desktop, Ctrl+Super+Right on the last).
+    ShowDesktopIndicator,
     /// Move the focused window to another desktop (Super+Shift+1 to
     /// Super+Shift+9).
     MoveToDesktop(Desktop),
@@ -400,7 +403,8 @@ impl Bindings {
             } else {
                 self.desktop.next()
             };
-            return Outcome::intercept(desktop.map(Action::SwitchDesktop));
+            let action = desktop.map_or(Action::ShowDesktopIndicator, Action::SwitchDesktop);
+            return Outcome::intercept(Some(action));
         }
         if self.overview {
             self.suppressed.insert(keycode);
@@ -1560,14 +1564,17 @@ mod tests {
                     overview,
                     ..on_desktop(number)
                 };
-                for pressed in [true, false] {
-                    assert_eq!(
-                        b.key(keycode, key, pressed, ctrl_super()),
-                        Outcome::intercept(None)
-                    );
-                }
+                assert_eq!(
+                    b.key(keycode, key, true, ctrl_super()),
+                    Outcome::intercept(Some(Action::ShowDesktopIndicator))
+                );
+                assert_eq!(
+                    b.key(keycode, key, false, ctrl_super()),
+                    Outcome::intercept(None)
+                );
             }
         }
+        assert!(!Action::ShowDesktopIndicator.repeats());
     }
 
     #[test]

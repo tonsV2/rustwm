@@ -1,6 +1,9 @@
-//! The on-screen indicator for the brightness and volume keys: a small
-//! panel near the bottom of the screen with an icon and a level bar, hidden
-//! again [`HIDE_DELAY`] after the last key press.
+//! The on-screen indicator: a small panel near the bottom of the screen that
+//! hides itself again. After a brightness or volume key it shows an icon and
+//! a level bar on one monitor, for [`HIDE_DELAY`]. After a desktop switch it
+//! shows the desktops in use with the current one highlighted, on every
+//! monitor since all switch together, for [`DESKTOPS_HIDE_DELAY`]. The newest
+//! of the two replaces the other.
 //!
 //! The compositor does not compute the level. After a key's command has
 //! finished, the thread that waited for it reads the level back with
@@ -15,7 +18,9 @@ use std::{
     time::Duration,
 };
 
+use fontdue::Font;
 use resvg::tiny_skia::Pixmap;
+use serde::Serialize;
 use smithay::{
     backend::{
         allocator::Fourcc,
@@ -30,21 +35,25 @@ use smithay::{
         channel::{self, Sender},
         timer::{TimeoutAction, Timer},
     },
-    utils::{Logical, Point, Transform},
+    utils::{Logical, Point, Size, Transform},
 };
 use tracing::{debug, warn};
 
 use crate::{
     apps, commands,
+    desktops::Desktop,
     keyboard::Command,
     state::State,
     switcher::{
-        BACKGROUND, Canvas, HIGHLIGHT, Image, RADIUS, SwitcherElement, TEXT_COLOR, image_src, tint,
+        BACKGROUND, Canvas, HIGHLIGHT, Image, NAME_COLOR, RADIUS, SwitcherElement, TEXT_COLOR,
+        TextStyle, image_src, load_font, tint,
     },
 };
 
 /// How long the indicator stays after the last level read.
 const HIDE_DELAY: Duration = Duration::from_millis(1500);
+/// How long it stays after the last desktop switch.
+const DESKTOPS_HIDE_DELAY: Duration = Duration::from_millis(1000);
 
 // Sizes in logical pixels.
 const WIDTH: i32 = 280;
@@ -56,6 +65,16 @@ const GAP: i32 = 14;
 const BAR_HEIGHT: i32 = 6;
 /// From the bottom of the screen to the bottom of the panel.
 const BOTTOM_MARGIN: i32 = 96;
+/// The square around each desktop's number.
+const CELL: i32 = 32;
+const CELL_GAP: i32 = 4;
+const CELL_RADIUS: f32 = 8.0;
+/// From the panel's edges to the row of cells, the same on all sides.
+const ROW_PADDING: i32 = (HEIGHT - CELL) / 2;
+const NUMBER_SIZE: f32 = 17.0;
+/// A desktop's dot when there is no font for its number.
+const DOT: f32 = 10.0;
+const DOT_LINE: f32 = 1.5;
 
 /// The bar's filled part while muted, as straight (not premultiplied) RGBA.
 const MUTED_BAR: [f32; 4] = [0.95, 0.95, 0.95, 0.3];
@@ -151,6 +170,54 @@ impl Level {
     }
 }
 
+/// The desktops as they were at a switch, so that a window closing while the
+/// indicator shows does not reshape it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DesktopRow {
+    /// In order, `current` among them.
+    desktops: Vec<Desktop>,
+    current: Desktop,
+}
+
+impl DesktopRow {
+    /// The panel's width in logical pixels.
+    fn width(&self) -> i32 {
+        let count = self.desktops.len() as i32;
+        2 * ROW_PADDING + count * CELL + (count - 1) * CELL_GAP
+    }
+}
+
+/// What the indicator shows.
+#[derive(Debug, Clone, PartialEq)]
+enum Content {
+    Level(Level),
+    Desktops(DesktopRow),
+}
+
+impl Content {
+    /// The panel's size.
+    fn size(&self) -> Size<i32, Logical> {
+        match self {
+            Content::Level(_) => (WIDTH, HEIGHT).into(),
+            Content::Desktops(row) => (row.width(), HEIGHT).into(),
+        }
+    }
+}
+
+/// The indicator in `rustwmctl test state`.
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum IndicatorState {
+    Level {
+        level: f64,
+    },
+    /// The desktops' numbers, from 1.
+    Desktops {
+        desktops: Vec<usize>,
+        current: usize,
+    },
+}
+
 /// The level read after the command numbered `seq` finished.
 pub struct Report {
     seq: u64,
@@ -163,12 +230,19 @@ pub struct Osd {
     /// repeat do not move the bar backwards.
     next_seq: u64,
     shown_seq: u64,
-    /// The level on screen; `None` while hidden.
-    shown: Option<Level>,
+    /// The last command run before the desktops were last shown. Levels up to
+    /// it are not shown, or a slow read would replace the newer desktops.
+    dropped_through: u64,
+    /// What is on screen; `None` while hidden.
+    shown: Option<Content>,
+    /// Where a level shows; the desktops show on every output.
     output: Option<Output>,
     hide_timer: Option<RegistrationToken>,
-    /// The panel last drawn, for this level and scale.
-    cache: Option<((Level, u64), MemoryRenderBuffer)>,
+    /// The panel drawn for `shown`, by the bits of the scale, as outputs of
+    /// different scales show it at once. Emptied when `shown` changes.
+    buffers: HashMap<u64, MemoryRenderBuffer>,
+    /// Loaded on first use; the inner `None` means no font was found.
+    font: Option<Option<Font>>,
     /// Icons by name and pixel size; `None` when the icon was not found.
     icons: HashMap<(&'static str, u32), Option<Pixmap>>,
 }
@@ -183,47 +257,93 @@ impl Osd {
                 }
             })
             .map_err(|err| anyhow::anyhow!("failed to listen for levels: {err}"))?;
-        Ok(Self {
+        Ok(Self::with_sender(sender))
+    }
+
+    fn with_sender(sender: Sender<Report>) -> Self {
+        Self {
             sender,
             next_seq: 0,
             shown_seq: 0,
+            dropped_through: 0,
             shown: None,
             output: None,
             hide_timer: None,
-            cache: None,
+            buffers: HashMap::new(),
+            font: None,
             icons: HashMap::new(),
+        }
+    }
+
+    /// Whether to show the level read for command `seq`: not when a later
+    /// command's level or a later desktop switch has been shown.
+    fn accept_level(&mut self, seq: u64) -> bool {
+        if seq < self.shown_seq || seq <= self.dropped_through {
+            return false;
+        }
+        self.shown_seq = seq;
+        true
+    }
+
+    /// Drops the levels of the commands run so far, still being read.
+    fn drop_pending_levels(&mut self) {
+        self.dropped_through = self.next_seq;
+    }
+
+    pub fn state(&self) -> Option<IndicatorState> {
+        self.shown.as_ref().map(|content| match content {
+            Content::Level(level) => IndicatorState::Level { level: level.value },
+            Content::Desktops(row) => IndicatorState::Desktops {
+                desktops: row.desktops.iter().map(|d| d.number()).collect(),
+                current: row.current.number(),
+            },
         })
     }
 
-    /// Draws the panel for `level`, or reuses the last drawing.
-    fn image(&mut self, level: Level, scale: f64) -> &MemoryRenderBuffer {
-        let key = (level, scale.to_bits());
-        if self.cache.as_ref().is_none_or(|(cached, _)| *cached != key) {
-            let icon_px = (ICON_SIZE as f64 * scale).round() as u32;
-            let icon = self
-                .icons
-                .entry((level.icon_name(), icon_px))
-                .or_insert_with(|| {
-                    let icon = apps::load_status_icon(level.icon_name(), icon_px);
-                    if icon.is_none() {
-                        debug!(name = level.icon_name(), "no indicator icon");
-                    }
-                    icon.map(|icon| tint(icon, TEXT_COLOR))
-                })
-                .as_ref();
-            let image = draw(level, icon, scale);
-            let buffer = MemoryRenderBuffer::from_slice(
+    /// The panel at `scale` and its logical size, drawn now or reused from
+    /// the last time; `None` while hidden.
+    fn image(&mut self, scale: f64) -> Option<(Size<i32, Logical>, &MemoryRenderBuffer)> {
+        let content = self.shown.as_ref()?;
+        let buffer = self.buffers.entry(scale.to_bits()).or_insert_with(|| {
+            let image = match content {
+                Content::Level(level) => {
+                    draw_level(*level, level_icon(&mut self.icons, level, scale), scale)
+                }
+                Content::Desktops(row) => {
+                    let font = self.font.get_or_insert_with(load_font).as_ref();
+                    draw_desktops(row, font, scale)
+                }
+            };
+            MemoryRenderBuffer::from_slice(
                 &image.pixels,
                 Fourcc::Argb8888,
                 (image.width, image.height),
                 1,
                 Transform::Normal,
                 None,
-            );
-            self.cache = Some((key, buffer));
-        }
-        &self.cache.as_ref().expect("cache was just filled").1
+            )
+        });
+        Some((content.size(), buffer))
     }
+}
+
+/// The icon for `level` at `scale`, loaded into `icons` on first use.
+fn level_icon<'a>(
+    icons: &'a mut HashMap<(&'static str, u32), Option<Pixmap>>,
+    level: &Level,
+    scale: f64,
+) -> Option<&'a Pixmap> {
+    let icon_px = (ICON_SIZE as f64 * scale).round() as u32;
+    icons
+        .entry((level.icon_name(), icon_px))
+        .or_insert_with(|| {
+            let icon = apps::load_status_icon(level.icon_name(), icon_px);
+            if icon.is_none() {
+                debug!(name = level.icon_name(), "no indicator icon");
+            }
+            icon.map(|icon| tint(icon, TEXT_COLOR))
+        })
+        .as_ref()
 }
 
 impl State {
@@ -251,19 +371,41 @@ impl State {
     }
 
     fn show_level(&mut self, report: Report) {
-        if report.seq < self.osd.shown_seq {
+        if self.osd.accept_level(report.seq) {
+            self.show_indicator(Content::Level(report.level), HIDE_DELAY);
+        }
+    }
+
+    /// Shows the desktops in use and which one is the current one for a
+    /// moment, unless that is turned off or the screen is locked.
+    pub fn show_desktop_indicator(&mut self) {
+        if !self.config.osd.desktops || self.is_locked() {
             return;
         }
-        self.osd.shown_seq = report.seq;
-        self.osd.shown = Some(report.level);
+        self.osd.drop_pending_levels();
+        let row = DesktopRow {
+            desktops: self.desktops.used(),
+            current: self.desktops.current(),
+        };
+        self.show_indicator(Content::Desktops(row), DESKTOPS_HIDE_DELAY);
+    }
+
+    /// Shows `content` in place of what the indicator shows now, and hides it
+    /// after `delay`.
+    fn show_indicator(&mut self, content: Content, delay: Duration) {
+        // The same content again keeps its drawing.
+        if self.osd.shown.as_ref() != Some(&content) {
+            self.osd.buffers.clear();
+            self.osd.shown = Some(content);
+        }
         if let Some(token) = self.osd.hide_timer.take() {
             self.loop_handle.remove(token);
         }
-        let timer = Timer::from_duration(HIDE_DELAY);
+        let timer = Timer::from_duration(delay);
         let inserted = self.loop_handle.insert_source(timer, |_, _, state| {
-            state.osd.shown = None;
+            // Dropping the timer removes it.
             state.osd.hide_timer = None;
-            state.osd.cache = None;
+            state.hide_indicator();
             TimeoutAction::Drop
         });
         match inserted {
@@ -271,14 +413,23 @@ impl State {
             Err(err) => {
                 // Better no indicator than one that never goes away.
                 warn!(%err, "failed to schedule hiding the indicator");
-                self.osd.shown = None;
+                self.hide_indicator();
             }
         }
     }
 
+    /// Hides the indicator, if it shows, before its time is up.
+    pub fn hide_indicator(&mut self) {
+        self.osd.shown = None;
+        self.osd.buffers.clear();
+        if let Some(token) = self.osd.hide_timer.take() {
+            self.loop_handle.remove(token);
+        }
+    }
+
     /// Everything drawn over the windows on `output`, front to back: the
-    /// end-session dialog, the screenshot overlay, the panel while it slides, the brightness and
-    /// volume indicator, the Alt+Tab switcher, the panel's popups over the
+    /// end-session dialog, the screenshot overlay, the panel while it slides, the level or
+    /// desktop indicator, the Alt+Tab switcher, the panel's popups over the
     /// overview, then the overview.
     pub fn overlay_elements(&mut self, output: &Output) -> Vec<SwitcherElement> {
         let mut elements = self.end_session_elements(output);
@@ -297,38 +448,39 @@ impl State {
         elements
     }
 
-    /// The indicator for `output`; empty while it is hidden or on another.
+    /// The indicator for `output`; empty while it is hidden or, for a level,
+    /// on another.
     fn osd_elements(&mut self, output: &Output) -> Vec<SwitcherElement> {
-        let Some(level) = self.osd.shown else {
-            self.osd.output = None;
-            return Vec::new();
-        };
         let current = self.osd.output.take();
-        self.osd.output = self.overlay_output(current);
-        if self.osd.output.as_ref() != Some(output) {
-            return Vec::new();
+        if let Some(Content::Level(_)) = self.osd.shown {
+            self.osd.output = self.overlay_output(current);
+            if self.osd.output.as_ref() != Some(output) {
+                return Vec::new();
+            }
         }
         let Some(geometry) = self.space.output_geometry(output) else {
             return Vec::new();
         };
         let scale = output.current_scale().fractional_scale();
+        let Some((size, buffer)) = self.osd.image(scale) else {
+            return Vec::new();
+        };
         // Whole physical pixels, so the image is not blurred.
         let origin = Point::<i32, Logical>::from((
-            (geometry.size.w - WIDTH) / 2,
-            (geometry.size.h - BOTTOM_MARGIN - HEIGHT).max(0),
+            (geometry.size.w - size.w) / 2,
+            (geometry.size.h - BOTTOM_MARGIN - size.h).max(0),
         ))
         .to_f64()
         .to_physical(scale)
         .to_i32_round::<i32>();
 
-        let buffer = self.osd.image(level, scale);
         MemoryRenderBufferRenderElement::from_buffer(
             self.backend.renderer(),
             origin.to_f64(),
             buffer,
             None,
-            Some(image_src((WIDTH, HEIGHT).into(), scale)),
-            Some((WIDTH, HEIGHT).into()),
+            Some(image_src(size, scale)),
+            Some(size),
             Kind::Unspecified,
         )
         .map_err(|err| warn!(?err, "failed to draw indicator"))
@@ -373,9 +525,9 @@ fn parse_brightness(text: &str) -> Option<f64> {
     Some(((curve(value) - floor) / (1.0 - floor)).clamp(0.0, 1.0))
 }
 
-/// Draws the panel: the background, `icon` on the left if there is one, and
+/// Draws the level panel: the background, `icon` on the left if there is one, and
 /// the level bar, dimmed while muted.
-fn draw(level: Level, icon: Option<&Pixmap>, scale: f64) -> Image {
+fn draw_level(level: Level, icon: Option<&Pixmap>, scale: f64) -> Image {
     let width = (WIDTH as f64 * scale).round() as i32;
     let height = (HEIGHT as f64 * scale).round() as i32;
     let mut canvas = Canvas::new(width, height);
@@ -410,6 +562,83 @@ fn draw(level: Level, icon: Option<&Pixmap>, scale: f64) -> Image {
     }
 
     canvas.into_image()
+}
+
+/// Draws the desktop panel: a number per desktop, the current one's dark on a
+/// light cell, or without a font a dot per desktop, the current one filled.
+fn draw_desktops(row: &DesktopRow, font: Option<&Font>, scale: f64) -> Image {
+    let width = (row.width() as f64 * scale).round() as i32;
+    let height = (HEIGHT as f64 * scale).round() as i32;
+    let mut canvas = Canvas::new(width, height);
+    let s = height as f32 / HEIGHT as f32;
+    canvas.rounded_rect(
+        (0.0, 0.0, width as f32, height as f32),
+        RADIUS * s,
+        BACKGROUND,
+    );
+
+    // Cells on whole pixels, so that their edges are sharp and all look the
+    // same: an odd pixel left over goes to the panel's padding.
+    let cell = (CELL as f32 * s).round() as i32;
+    let step = cell + (CELL_GAP as f32 * s).round() as i32;
+    let row_width = row.desktops.len() as i32 * step - (step - cell);
+    let left = (width - row_width) / 2;
+    let top = (height - cell) / 2;
+    for (i, &desktop) in row.desktops.iter().enumerate() {
+        let x = (left + i as i32 * step) as f32;
+        let area = (x, top as f32, cell as f32, cell as f32);
+        let current = desktop == row.current;
+        match font {
+            Some(font) => draw_number(&mut canvas, font, desktop, current, area, s),
+            None => draw_dot(&mut canvas, current, area, s),
+        }
+    }
+    canvas.into_image()
+}
+
+/// Draws `desktop`'s number in the cell `area` (x, y, width, height).
+fn draw_number(
+    canvas: &mut Canvas,
+    font: &Font,
+    desktop: Desktop,
+    current: bool,
+    area: (f32, f32, f32, f32),
+    s: f32,
+) {
+    let (x, y, w, h) = area;
+    if current {
+        canvas.rounded_rect(area, CELL_RADIUS * s, TEXT_COLOR);
+    }
+    let size = NUMBER_SIZE * s;
+    // The text helpers centre the font's line, which leaves room below for
+    // descenders. Digits have none and would sit low in the cell. The height
+    // of the flat 1 for all of them keeps them on one baseline.
+    let digit_height = font.metrics('1', size).bounds.height;
+    let line = font.horizontal_line_metrics(size);
+    let line_middle = line.map_or(0.0, |line| (line.ascent + line.descent) / 2.0);
+    let middle = y + h / 2.0 + digit_height / 2.0 - line_middle;
+    let style = TextStyle {
+        size,
+        color: if current { BACKGROUND } else { NAME_COLOR },
+    };
+    let number = desktop.number().to_string();
+    canvas.centred_text(font, &number, style, x + w / 2.0, w, middle);
+}
+
+/// Draws a dot in the middle of the cell `area`: filled for the current
+/// desktop, a ring for another.
+fn draw_dot(canvas: &mut Canvas, current: bool, area: (f32, f32, f32, f32), s: f32) {
+    let (x, y, w, h) = area;
+    let mut disc = |size: f32, color| {
+        let place = (x + (w - size) / 2.0, y + (h - size) / 2.0, size, size);
+        canvas.rounded_rect(place, size / 2.0, color);
+    };
+    if current {
+        disc(DOT * s, TEXT_COLOR);
+    } else {
+        disc(DOT * s, NAME_COLOR);
+        disc((DOT - 2.0 * DOT_LINE) * s, BACKGROUND);
+    }
 }
 
 #[cfg(test)]
@@ -515,7 +744,7 @@ mod tests {
 
     #[test]
     fn panel_follows_scale() {
-        let image = draw(level(Device::Screen, 0.5, false), None, 1.25);
+        let image = draw_level(level(Device::Screen, 0.5, false), None, 1.25);
         assert_eq!(image.width, (WIDTH as f64 * 1.25).round() as i32);
         assert_eq!(image.height, (HEIGHT as f64 * 1.25).round() as i32);
         assert_eq!(pixel(&image, 0, 0)[3], 0);
@@ -525,7 +754,7 @@ mod tests {
     fn bar_fills_to_the_level_and_dims_when_muted() {
         let middle = HEIGHT / 2;
         let bar_at = |value, muted, x| {
-            let image = draw(level(Device::Speakers, value, muted), None, 1.0);
+            let image = draw_level(level(Device::Speakers, value, muted), None, 1.0);
             pixel(&image, x, middle)[0]
         };
         let left = PADDING + 10;
@@ -543,11 +772,101 @@ mod tests {
         let mut icon = Pixmap::new(ICON_SIZE as u32, ICON_SIZE as u32).unwrap();
         icon.fill(resvg::tiny_skia::Color::from_rgba8(46, 52, 54, 255));
         let icon = tint(icon, [1.0, 1.0, 1.0, 1.0]);
-        let image = draw(level(Device::Screen, 1.0, false), Some(&icon), 1.0);
+        let image = draw_level(level(Device::Screen, 1.0, false), Some(&icon), 1.0);
         let at_icon = pixel(&image, PADDING + ICON_SIZE / 2, HEIGHT / 2);
         assert_eq!(at_icon, [255, 255, 255, 255]);
         // Between the icon and the bar there is only background.
         let in_gap = pixel(&image, PADDING + ICON_SIZE + GAP / 2, HEIGHT / 2);
         assert!(in_gap[0] < 60);
+    }
+
+    fn row(desktops: &[u8], current: u8) -> DesktopRow {
+        let desktop = |&number| Desktop::from_number(number).unwrap();
+        DesktopRow {
+            desktops: desktops.iter().map(desktop).collect(),
+            current: desktop(&current),
+        }
+    }
+
+    #[test]
+    fn desktop_panel_follows_the_count_and_scale() {
+        for (desktops, width) in [
+            (&[4][..], 52),
+            (&[1, 2, 5], 124),
+            (&[1, 2, 3, 4, 5, 6, 7, 8, 9], 340),
+        ] {
+            let row = row(desktops, desktops[0]);
+            assert_eq!(row.width(), width);
+            for scale in [1.0, 1.25] {
+                let image = draw_desktops(&row, None, scale);
+                assert_eq!(image.width, (width as f64 * scale).round() as i32);
+                assert_eq!(image.height, (HEIGHT as f64 * scale).round() as i32);
+                assert_eq!(pixel(&image, 0, 0)[3], 0);
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_current_desktops_cell_is_light() {
+        // As the text itself, this needs a font on the system.
+        let font = load_font().expect("a sans-serif font");
+        for current in [1, 2, 5] {
+            let image = draw_desktops(&row(&[1, 2, 5], current), Some(&font), 1.0);
+            for (i, number) in [1, 2, 5].into_iter().enumerate() {
+                // Inside the cell's left edge, clear of the number.
+                let x = ROW_PADDING + i as i32 * (CELL + CELL_GAP) + 2;
+                let light = pixel(&image, x, HEIGHT / 2)[0] > 200;
+                assert_eq!(light, number == current, "{number} with {current} shown");
+            }
+        }
+    }
+
+    #[test]
+    fn numbers_are_in_the_middle_of_their_cells() {
+        let font = load_font().expect("a sans-serif font");
+        for scale in [1.0, 1.25, 1.5] {
+            let image = draw_desktops(&row(&[1], 1), Some(&font), scale);
+            // The dark rows of the number inside the light cell.
+            let inside = (12.0 * scale) as i32..image.height - (12.0 * scale) as i32;
+            let dark: Vec<i32> = inside
+                .filter(|&y| {
+                    (0..image.width).any(|x| x_in_cell(x, &image) && pixel(&image, x, y)[0] < 120)
+                })
+                .collect();
+            let above = dark[0];
+            let below = image.height - 1 - dark[dark.len() - 1];
+            assert!((above - below).abs() <= 1, "{above} {below} at {scale}");
+        }
+    }
+
+    /// Whether column `x` is in the middle half of a panel with one cell.
+    fn x_in_cell(x: i32, image: &Image) -> bool {
+        (image.width / 4..image.width * 3 / 4).contains(&x)
+    }
+
+    #[test]
+    fn without_a_font_the_current_desktops_dot_is_filled() {
+        let image = draw_desktops(&row(&[1, 2, 5], 2), None, 1.0);
+        let middle = |i| {
+            let x = ROW_PADDING + i * (CELL + CELL_GAP) + CELL / 2;
+            pixel(&image, x, HEIGHT / 2)[0]
+        };
+        assert!(middle(1) > 200);
+        assert!(middle(0) < 60 && middle(2) < 60);
+        // The others have a ring around the middle.
+        let ring = pixel(&image, ROW_PADDING + CELL / 2 - 5, HEIGHT / 2)[0];
+        assert!(ring > 100, "{ring}");
+    }
+
+    #[test]
+    fn levels_from_before_the_desktops_showed_are_dropped() {
+        let mut osd = Osd::with_sender(channel::channel().0);
+        osd.next_seq = 3;
+        assert!(osd.accept_level(2));
+        // Out of order, as key repeat can bring them.
+        assert!(!osd.accept_level(1));
+        osd.drop_pending_levels();
+        assert!(!osd.accept_level(3));
+        assert!(osd.accept_level(4));
     }
 }
