@@ -77,7 +77,11 @@ impl Glide {
         self.changed = now;
     }
 
+    /// A key went up; any but a held arrow, such as Shift, changes nothing.
     pub fn release(&mut self, keycode: u32, now: Duration) {
+        if self.held.iter().all(|&(held, _)| held != keycode) {
+            return;
+        }
         self.held.retain(|&(held, _)| held != keycode);
         self.changed = now;
         if self.held.is_empty() {
@@ -343,6 +347,15 @@ mod tests {
         assert_eq!(run(&mut glide, 0, 950, 8), (0, 0));
         let after_100ms = run(&mut glide, 950, 1050, 8).0;
         assert!((-17..=-15).contains(&after_100ms), "{after_100ms}");
+    }
+
+    #[test]
+    fn releasing_another_key_does_not_restart_the_delay() {
+        const SHIFT: u32 = 50;
+        let mut glide = glide();
+        glide.press(RIGHT, Direction::Right, ms(0));
+        glide.release(SHIFT, ms(400));
+        assert!(run(&mut glide, 400, 600, 8).0 > 0);
     }
 
     #[test]
