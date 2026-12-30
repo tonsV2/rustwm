@@ -4,8 +4,9 @@ use std::time::Duration;
 
 use smithay::{
     backend::input::{
-        AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent,
-        KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
+        AbsolutePositionEvent, Axis, AxisSource, ButtonState, Device, DeviceCapability, Event,
+        InputBackend, InputEvent, KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
+        PointerMotionEvent,
     },
     desktop::layer_map_for_output,
     input::{
@@ -63,6 +64,12 @@ impl State {
             }
             InputEvent::PointerAxis { event } => {
                 self.handle_pointer_axis(AxisInput::from_event::<I>(&event), event.time_msec())
+            }
+            // The releases of the keys held on it may never come.
+            InputEvent::DeviceRemoved { device }
+                if device.has_capability(DeviceCapability::Keyboard) =>
+            {
+                self.screenshot_overlay_stop_glide();
             }
             _ => {}
         }
@@ -287,6 +294,21 @@ impl State {
                 self.start_key_repeat(keycode.raw(), action, typed);
             }
         }
+
+        // The overlay's held arrows glide the area on a timer of their own
+        // rather than repeating: two of them combine, and the releases and
+        // the modifiers matter, so it hears of every key.
+        let arrow = match action {
+            Some(Action::ScreenshotMove { direction, .. }) => Some(direction),
+            _ => None,
+        };
+        let mods = Mods {
+            logo: mods.logo,
+            alt: mods.alt,
+            ctrl: mods.ctrl,
+            shift: mods.shift,
+        };
+        self.screenshot_overlay_key(keycode.raw(), arrow, pressed, mods);
     }
 
     /// Runs `action`; `typed` is the character of a key typed into the

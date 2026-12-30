@@ -158,8 +158,8 @@ pub enum Action {
     },
     /// Save what the screenshot overlay has selected (Return, Space).
     ScreenshotConfirm,
-    /// Move the selected area in the screenshot overlay (arrow keys), in
-    /// bigger steps with Shift.
+    /// Move the selected area in the screenshot overlay one step (the
+    /// press of an arrow key), a bigger one with Shift.
     ScreenshotMove {
         direction: Direction,
         far: bool,
@@ -234,14 +234,13 @@ pub enum Edit {
 impl Action {
     /// Whether holding the key repeats the action at the key repeat rate.
     /// Toggles do not repeat, or a held key would flip back and forth, and
-    /// neither does a screenshot or anything that closes the overview.
+    /// neither does a screenshot or anything that closes the overview. A
+    /// held arrow in the screenshot overlay glides the area instead
+    /// (`screenshot/glide.rs`).
     pub fn repeats(self) -> bool {
         match self {
             Action::Run(command) => command.repeats(),
-            Action::OverviewMove(_)
-            | Action::OverviewEdit(_)
-            | Action::OverviewType
-            | Action::ScreenshotMove { .. } => true,
+            Action::OverviewMove(_) | Action::OverviewEdit(_) | Action::OverviewType => true,
             _ => false,
         }
     }
@@ -2093,7 +2092,8 @@ mod tests {
                 b.key(LEFT, Key::Arrow(Direction::Left), true, mods),
                 Outcome::intercept(Some(action))
             );
-            assert!(action.repeats());
+            // Holding the key glides the area; it is not repeated.
+            assert!(!action.repeats());
             b.key(LEFT, Key::Arrow(Direction::Left), false, mods);
         }
         for mods in [ctrl(), alt(), logo()] {

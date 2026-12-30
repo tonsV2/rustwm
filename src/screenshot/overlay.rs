@@ -1,7 +1,10 @@
 //! The screenshot overlay on screen: Print freezes what every output shows,
 //! and the area, screen or window to save is selected on the frozen picture.
-//! The selecting is in `machine.rs` and the drawing in `draw.rs`; this file
-//! connects them to the compositor: captures, input and render elements.
+//! The selecting is in `machine.rs`, the gliding of held arrow keys in
+//! `glide.rs` and the drawing in `draw.rs`; this file connects them to the
+//! compositor: captures, input, the glide's timer and render elements.
+
+use std::time::Duration;
 
 use anyhow::Context;
 use serde::Serialize;
@@ -22,6 +25,10 @@ use smithay::{
     },
     input::pointer::CursorImageStatus,
     output::Output,
+    reexports::calloop::{
+        RegistrationToken,
+        timer::{TimeoutAction, Timer},
+    },
     utils::{Logical, Physical, Point, Rectangle, Transform},
 };
 use tracing::{info, warn};
@@ -29,11 +36,13 @@ use tracing::{info, warn};
 use super::{
     Image, PointerImage,
     draw::{self, Bar, Button, Outline, View},
+    glide::Glide,
     machine::{Machine, Mode, Screen, Selection, Step, Target},
 };
 use crate::{
     capture::{self, Subject},
     focus::WindowId,
+    keyboard::Mods,
     layout::{Direction, Rect},
     overview::BTN_LEFT,
     state::State,
@@ -74,6 +83,11 @@ pub struct Overlay {
     /// The machine's screens are these, in the same order.
     frames: Vec<Frame>,
     machine: Machine,
+    /// The arrow keys held to move the area. It goes with the overlay, so
+    /// a key still down when the overlay closes moves nothing in the next.
+    glide: Glide,
+    /// Moves the area while an arrow key is held, and only then.
+    glide_timer: Option<RegistrationToken>,
     /// The output with the bar: the one the pointer was on.
     bar_output: Output,
     bar: Bar,
@@ -246,9 +260,12 @@ impl State {
         if area {
             machine.start_in_area();
         }
+        let repeat_delay = Duration::from_millis(self.config.keyboard.repeat_delay as u64);
         self.screenshots.overlay = Some(Overlay {
             frames,
             machine,
+            glide: Glide::new(repeat_delay),
+            glide_timer: None,
             bar_output,
             bar,
             bar_image: None,
@@ -352,6 +369,9 @@ impl State {
 
     fn close_screenshot_overlay(&mut self) -> Option<Overlay> {
         let overlay = self.screenshots.overlay.take()?;
+        if let Some(timer) = overlay.glide_timer {
+            self.loop_handle.remove(timer);
+        }
         self.screenshots.remembered = overlay.machine.remembered();
         self.refresh_pointer_focus();
         Some(overlay)
@@ -361,8 +381,107 @@ impl State {
         self.screenshot_overlay_input(|machine| machine.confirm());
     }
 
+    /// The press of an arrow key: one step. What holding it does follows in
+    /// [`Self::screenshot_overlay_key`].
     pub fn screenshot_overlay_move(&mut self, direction: Direction, far: bool) {
         self.screenshot_overlay_input(|machine| machine.nudge(direction, far));
+    }
+
+    /// Every key that goes down or up, after what it does by itself, for
+    /// the arrow keys held to glide the area: `arrow` is the direction of a
+    /// press that moved it, and `mods` are the modifiers after the key.
+    /// Shift changes the speed from here on. Ctrl, Alt and Super end the
+    /// hold, as the arrows mean nothing with them, and so that the keys of
+    /// a shortcut that takes the keyboard elsewhere, whose releases may not
+    /// arrive, do not go on moving the area.
+    pub fn screenshot_overlay_key(
+        &mut self,
+        keycode: u32,
+        arrow: Option<Direction>,
+        pressed: bool,
+        mods: Mods,
+    ) {
+        // Up to now the area glided with the keys as they were.
+        self.screenshot_overlay_glide();
+        let now = self.start_time.elapsed();
+        let Some(overlay) = &mut self.screenshots.overlay else {
+            return;
+        };
+        match arrow {
+            // Without an area to move there is nothing to hold the key for.
+            Some(direction) if overlay.machine.movable().is_some() => {
+                overlay.glide.press(keycode, direction, now);
+            }
+            _ if !pressed => overlay.glide.release(keycode),
+            _ => {}
+        }
+        overlay.glide.set_far(mods.shift);
+        if mods.ctrl || mods.alt || mods.logo {
+            overlay.glide.clear();
+        }
+        self.sync_glide_timer();
+    }
+
+    /// Forgets the held arrow keys, which move the area again once pressed
+    /// again: the pointer takes over, or their releases may not arrive.
+    pub fn screenshot_overlay_stop_glide(&mut self) {
+        if let Some(overlay) = &mut self.screenshots.overlay {
+            overlay.glide.clear();
+        }
+        self.sync_glide_timer();
+    }
+
+    /// Moves the area as far as the held arrow keys have taken it by now.
+    fn screenshot_overlay_glide(&mut self) {
+        let now = self.start_time.elapsed();
+        let Some(overlay) = &mut self.screenshots.overlay else {
+            return;
+        };
+        let by = overlay.glide.advance(now);
+        self.screenshot_overlay_input(|machine| machine.shift(by));
+    }
+
+    /// Runs the glide's timer while an arrow key is held and stops it when
+    /// none is, so that nothing wakes the event loop for an idle overlay.
+    fn sync_glide_timer(&mut self) {
+        let now = self.start_time.elapsed();
+        let Some(overlay) = &mut self.screenshots.overlay else {
+            return;
+        };
+        match (overlay.glide.wait(now), overlay.glide_timer) {
+            (Some(wait), None) => {
+                let timer = Timer::from_duration(wait);
+                let inserted = self
+                    .loop_handle
+                    .insert_source(timer, |_, _, state| state.screenshot_glide_tick());
+                match inserted {
+                    Ok(token) => overlay.glide_timer = Some(token),
+                    Err(err) => warn!(%err, "failed to schedule the screenshot area's glide"),
+                }
+            }
+            (None, Some(timer)) => {
+                overlay.glide_timer = None;
+                self.loop_handle.remove(timer);
+            }
+            _ => {}
+        }
+    }
+
+    fn screenshot_glide_tick(&mut self) -> TimeoutAction {
+        self.screenshot_overlay_glide();
+        let now = self.start_time.elapsed();
+        let Some(overlay) = &mut self.screenshots.overlay else {
+            return TimeoutAction::Drop;
+        };
+        match overlay.glide.wait(now) {
+            Some(wait) => TimeoutAction::ToDuration(wait),
+            // The timer is removed when the last key goes up, so this is
+            // only to be sure it never runs for nothing.
+            None => {
+                overlay.glide_timer = None;
+                TimeoutAction::Drop
+            }
+        }
     }
 
     pub fn screenshot_overlay_cancel(&mut self) {
@@ -376,6 +495,10 @@ impl State {
     /// A button press while the overlay is open; returns whether it is, as
     /// every click is the overlay's then.
     pub fn screenshot_overlay_click(&mut self, pos: Point<f64, Logical>, button: u32) -> bool {
+        // The pointer takes over from the arrow keys: a drag moves the area
+        // from where it was pressed, and a held key must not carry the area
+        // off once the button is up.
+        self.screenshot_overlay_stop_glide();
         let Some(overlay) = &self.screenshots.overlay else {
             return false;
         };
