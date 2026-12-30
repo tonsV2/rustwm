@@ -34,17 +34,21 @@ const MAX_STEP: Duration = Duration::from_millis(100);
 /// The arrow keys held in the overlay.
 #[derive(Debug)]
 pub struct Glide {
-    /// How long the first arrow is held before the area glides.
+    /// How long the arrows are held before the area glides.
     delay: Duration,
     /// The held arrows by keycode. The keypad's arrow and the normal one of
     /// the same direction are two keys here but one direction.
     held: Vec<(u32, Direction)>,
     /// Shift is down.
     far: bool,
-    /// When the first of the held arrows went down, or the delay before the
-    /// area last stood still with arrows held. The delay and the speed count
-    /// from here, so a second arrow joins the first at its speed.
-    since: Duration,
+    /// When an arrow last went down or up while the area was not gliding
+    /// yet. The delay counts from here, so that keys tapped one after the
+    /// other, each going down before the last is up, never add up to a hold.
+    changed: Duration,
+    /// When the area set off; `None` while the delay runs or no arrow is
+    /// held. The speed counts from here, so a second arrow joins the first
+    /// at its speed.
+    began: Option<Duration>,
     /// Up to when the glide has been handed out by `advance`.
     moved_until: Duration,
     /// The parts of a pixel not handed out yet, along x and y.
@@ -59,29 +63,32 @@ impl Glide {
             delay: repeat_delay.max(MIN_DELAY),
             held: Vec::new(),
             far: false,
-            since: Duration::ZERO,
+            changed: Duration::ZERO,
+            began: None,
             moved_until: Duration::ZERO,
             rest: (0.0, 0.0),
         }
     }
 
     pub fn press(&mut self, keycode: u32, direction: Direction, now: Duration) {
-        if self.held.is_empty() {
-            self.since = now;
-            self.rest = (0.0, 0.0);
-        }
         if self.held.iter().all(|&(held, _)| held != keycode) {
             self.held.push((keycode, direction));
         }
+        self.changed = now;
     }
 
-    pub fn release(&mut self, keycode: u32) {
+    pub fn release(&mut self, keycode: u32, now: Duration) {
         self.held.retain(|&(held, _)| held != keycode);
+        self.changed = now;
+        if self.held.is_empty() {
+            self.began = None;
+        }
     }
 
     /// Forgets the held arrows: they do nothing more until pressed again.
     pub fn clear(&mut self) {
         self.held.clear();
+        self.began = None;
     }
 
     pub fn set_far(&mut self, far: bool) {
@@ -95,36 +102,61 @@ impl Glide {
     /// How long from `now` until `advance` has something to say; `None`
     /// while no arrow is held, when nothing needs to run.
     pub fn wait(&self, now: Duration) -> Option<Duration> {
-        self.is_held()
-            .then(|| (self.since + self.delay).saturating_sub(now).max(TICK))
+        if !self.is_held() {
+            return None;
+        }
+        let wait = match self.began {
+            Some(_) => TICK,
+            None => (self.changed + self.delay).saturating_sub(now).max(TICK),
+        };
+        Some(wait)
     }
 
     /// The whole pixels to move the area by, along x and y, for the time
-    /// since the last call. Opposite arrows cancel out.
+    /// since the last call. Opposite arrows cancel out. The caller says
+    /// [`Self::stopped`] when the area could not move by them at all.
     pub fn advance(&mut self, now: Duration) -> (i32, i32) {
-        let start = self.since + self.delay;
-        if !self.is_held() || now <= start {
+        if !self.is_held() {
             return (0, 0);
         }
-        let step = now
-            .saturating_sub(self.moved_until.max(start))
-            .min(MAX_STEP);
+        let began = match self.began {
+            Some(began) => began,
+            None => {
+                let start = self.changed + self.delay;
+                if now <= start {
+                    return (0, 0);
+                }
+                self.began = Some(start);
+                self.moved_until = start;
+                self.rest = (0.0, 0.0);
+                start
+            }
+        };
+        let step = now.saturating_sub(self.moved_until).min(MAX_STEP);
         self.moved_until = now;
-        // The speed grows evenly, so the speed halfway through the step is
-        // its average.
-        let halfway = (now - start).saturating_sub(step / 2);
-        let distance = self.speed(halfway) * step.as_secs_f64();
         let (x, y) = self.direction();
         if (x, y) == (0, 0) {
-            // Opposite arrows hold the area still. When one of them goes up
-            // it sets off slowly again rather than at the speed the time
-            // held would give.
-            self.since = now.saturating_sub(self.delay);
+            self.stopped(now);
+            return (0, 0);
         }
+        // The speed grows evenly, so the speed halfway through the step is
+        // its average.
+        let halfway = now.saturating_sub(began).saturating_sub(step / 2);
+        let distance = self.speed(halfway) * step.as_secs_f64();
         (
             whole_pixels(&mut self.rest.0, f64::from(x) * distance),
             whole_pixels(&mut self.rest.1, f64::from(y) * distance),
         )
+    }
+
+    /// The area stands still with arrows held: opposite ones cancel out, or
+    /// it is against the edges of its screen. It sets off slowly again from
+    /// there, at once, rather than at the speed the time held would give.
+    pub fn stopped(&mut self, now: Duration) {
+        if self.began.is_some() {
+            self.began = Some(now);
+            self.rest = (0.0, 0.0);
+        }
     }
 
     /// The speed in pixels a second after gliding for `time`.
@@ -260,7 +292,9 @@ mod tests {
             let mut glide = glide();
             glide.press(first.0, first.1, ms(0));
             glide.press(second.0, second.1, ms(100));
-            let (x, y) = run(&mut glide, 0, 1000, 8);
+            // The delay counts from the second.
+            assert_eq!(run(&mut glide, 0, 600, 8), (0, 0));
+            let (x, y) = run(&mut glide, 600, 1100, 8);
             assert!(x > 200, "{x}");
             assert_eq!(x, y);
         }
@@ -279,14 +313,74 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_taps_never_add_up_to_a_hold() {
+        // Right and Down in turn, each down for 120 ms and the next one
+        // down 40 ms before it is up, for four seconds.
+        let mut glide = glide();
+        let keys = [(RIGHT, Direction::Right), (DOWN, Direction::Down)];
+        let mut moved = (0, 0);
+        let mut add = |(x, y): (i32, i32)| moved = (moved.0 + x, moved.1 + y);
+        for tap in 0..50u64 {
+            let (keycode, direction) = keys[tap as usize % 2];
+            let down = tap * 80;
+            add(run(&mut glide, down.saturating_sub(40), down, 8));
+            glide.press(keycode, direction, ms(down));
+            add(run(&mut glide, down, down + 40, 8));
+            if tap > 0 {
+                glide.release(keys[(tap as usize + 1) % 2].0, ms(down + 40));
+            }
+        }
+        assert_eq!(moved, (0, 0));
+    }
+
+    #[test]
+    fn rolling_onto_another_arrow_starts_its_delay_from_there() {
+        let mut glide = glide();
+        glide.press(RIGHT, Direction::Right, ms(0));
+        glide.press(LEFT, Direction::Left, ms(400));
+        glide.release(RIGHT, ms(450));
+        // Left has to be held for the delay by itself.
+        assert_eq!(run(&mut glide, 0, 950, 8), (0, 0));
+        let after_100ms = run(&mut glide, 950, 1050, 8).0;
+        assert!((-17..=-15).contains(&after_100ms), "{after_100ms}");
+    }
+
+    #[test]
+    fn an_area_that_cannot_move_sets_off_slowly_again() {
+        let mut glide = glide();
+        glide.press(RIGHT, Direction::Right, ms(0));
+        // Against the right edge for two and a half seconds.
+        for now in (508..=3000).step_by(8) {
+            if glide.advance(ms(now)) != (0, 0) {
+                glide.stopped(ms(now));
+            }
+        }
+        glide.press(DOWN, Direction::Down, ms(3000));
+        let after_100ms = run(&mut glide, 3000, 3100, 8).1;
+        assert!((15..=17).contains(&after_100ms), "{after_100ms}");
+    }
+
+    #[test]
+    fn sliding_along_an_edge_keeps_the_speed() {
+        let mut glide = glide();
+        glide.press(RIGHT, Direction::Right, ms(0));
+        glide.press(DOWN, Direction::Down, ms(0));
+        // Only Down moves the area, and a step of no whole pixel is not
+        // the area standing still: the caller reports neither.
+        let slid = run(&mut glide, 0, 3000, 8).1;
+        assert!(slid > 2400, "{slid}");
+        assert_eq!(run(&mut glide, 3000, 3500, 8), (1200, 1200));
+    }
+
+    #[test]
     fn releasing_one_arrow_goes_on_with_the_other() {
         let mut glide = glide();
         glide.press(RIGHT, Direction::Right, ms(0));
         glide.press(DOWN, Direction::Down, ms(0));
         run(&mut glide, 0, 3000, 8);
-        glide.release(RIGHT);
+        glide.release(RIGHT, ms(3000));
         assert_eq!(run(&mut glide, 3000, 3500, 8), (0, 1200));
-        glide.release(DOWN);
+        glide.release(DOWN, ms(3500));
         assert_eq!(run(&mut glide, 3500, 4000, 8), (0, 0));
         assert_eq!(glide.wait(ms(4000)), None);
     }
@@ -301,11 +395,11 @@ mod tests {
         assert_eq!(x, 0);
         assert!(y > 200, "{y}");
 
-        glide.release(DOWN);
+        glide.release(DOWN, ms(1000));
         assert_eq!(run(&mut glide, 1000, 3000, 8), (0, 0));
 
         // From standing still it sets off slowly, at once.
-        glide.release(LEFT);
+        glide.release(LEFT, ms(3000));
         let after_100ms = run(&mut glide, 3000, 3100, 8).0;
         assert!((15..=17).contains(&after_100ms), "{after_100ms}");
     }
@@ -316,13 +410,14 @@ mod tests {
         one.press(RIGHT, Direction::Right, ms(0));
         let mut both = glide();
         both.press(RIGHT, Direction::Right, ms(0));
-        both.press(KP_RIGHT, Direction::Right, ms(50));
-        assert_eq!(run(&mut one, 0, 1000, 8), run(&mut both, 0, 1000, 8));
+        assert_eq!(run(&mut one, 0, 600, 8), run(&mut both, 0, 600, 8));
+        both.press(KP_RIGHT, Direction::Right, ms(600));
+        assert_eq!(run(&mut one, 600, 1000, 8), run(&mut both, 600, 1000, 8));
 
         // The direction is held until both are up.
-        both.release(RIGHT);
+        both.release(RIGHT, ms(1000));
         assert!(run(&mut both, 1000, 1100, 8).0 > 0);
-        both.release(KP_RIGHT);
+        both.release(KP_RIGHT, ms(1100));
         assert_eq!(run(&mut both, 1100, 1200, 8), (0, 0));
         assert!(!both.is_held());
     }
@@ -332,7 +427,7 @@ mod tests {
         let mut glide = glide();
         glide.press(RIGHT, Direction::Right, ms(0));
         glide.press(RIGHT, Direction::Right, ms(10));
-        glide.release(RIGHT);
+        glide.release(RIGHT, ms(20));
         assert!(!glide.is_held());
     }
 
@@ -362,7 +457,7 @@ mod tests {
         let mut glide = glide();
         glide.press(RIGHT, Direction::Right, ms(0));
         run(&mut glide, 0, 3000, 8);
-        glide.release(RIGHT);
+        glide.release(RIGHT, ms(3000));
 
         glide.press(RIGHT, Direction::Right, ms(3100));
         assert_eq!(run(&mut glide, 3100, 3600, 8), (0, 0));
@@ -379,7 +474,7 @@ mod tests {
         assert_eq!(run(&mut glide, 1000, 2000, 8), (0, 0));
         assert_eq!(glide.wait(ms(2000)), None);
         // The release of the forgotten key changes nothing.
-        glide.release(RIGHT);
+        glide.release(RIGHT, ms(2000));
         assert!(!glide.is_held());
     }
 

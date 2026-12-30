@@ -412,7 +412,7 @@ impl State {
             Some(direction) if overlay.machine.movable().is_some() => {
                 overlay.glide.press(keycode, direction, now);
             }
-            _ if !pressed => overlay.glide.release(keycode),
+            _ if !pressed => overlay.glide.release(keycode, now),
             _ => {}
         }
         overlay.glide.set_far(mods.shift);
@@ -438,7 +438,15 @@ impl State {
             return;
         };
         let by = overlay.glide.advance(now);
-        self.screenshot_overlay_input(|machine| machine.shift(by));
+        if by == (0, 0) {
+            return;
+        }
+        match overlay.machine.shift(by) {
+            Step::Redraw => overlay.shape_commit.increment(),
+            // Against the edges of its screen: the speed must not build up
+            // there for when another arrow takes the area along the edge.
+            _ => overlay.glide.stopped(now),
+        }
     }
 
     /// Runs the glide's timer while an arrow key is held and stops it when

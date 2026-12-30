@@ -10,7 +10,7 @@ use smithay::{
     },
     desktop::layer_map_for_output,
     input::{
-        keyboard::{FilterResult, KeyboardTarget, Keycode, Keysym, KeysymHandle},
+        keyboard::{FilterResult, KeyboardTarget, Keycode, Keysym, KeysymHandle, ModifiersState},
         pointer::{AxisFrame, ButtonEvent, MotionEvent, RelativeMotionEvent},
     },
     reexports::calloop::timer::{TimeoutAction, Timer},
@@ -222,12 +222,7 @@ impl State {
             serial,
             time,
             |state, mods, handle| {
-                let mods = Mods {
-                    logo: mods.logo,
-                    alt: mods.alt,
-                    ctrl: mods.ctrl,
-                    shift: mods.shift,
-                };
+                let mods = binding_mods(mods);
                 let commands = &state.config.commands;
                 let key = match classify_with_shift(&handle) {
                     // An empty command leaves the key to the client.
@@ -302,13 +297,7 @@ impl State {
             Some(Action::ScreenshotMove { direction, .. }) => Some(direction),
             _ => None,
         };
-        let mods = Mods {
-            logo: mods.logo,
-            alt: mods.alt,
-            ctrl: mods.ctrl,
-            shift: mods.shift,
-        };
-        self.screenshot_overlay_key(keycode.raw(), arrow, pressed, mods);
+        self.screenshot_overlay_key(keycode.raw(), arrow, pressed, binding_mods(&mods));
     }
 
     /// Runs `action`; `typed` is the character of a key typed into the
@@ -769,6 +758,16 @@ fn classify_with_shift(handle: &KeysymHandle<'_>) -> Key {
             _ => Key::Other,
         },
         key => key,
+    }
+}
+
+/// The modifiers the bindings look at.
+fn binding_mods(mods: &ModifiersState) -> Mods {
+    Mods {
+        logo: mods.logo,
+        alt: mods.alt,
+        ctrl: mods.ctrl,
+        shift: mods.shift,
     }
 }
 
