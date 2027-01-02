@@ -8,6 +8,10 @@
 //! click on a preview closes that window too; the overview stays open while
 //! windows close.
 //!
+//! A second Super tap right after the first zooms out to the desktops, each
+//! drawn as its screen scaled down, to pick one to switch to. Typing goes
+//! back to searching.
+//!
 //! A window group is one tile, drawn as the switcher draws it: its screen
 //! scaled down with the members where they sit on it. Picking it focuses
 //! its most recently used member, which brings the group forward, and
@@ -45,13 +49,14 @@ use smithay::{
         channel::{self, Sender},
         timer::{TimeoutAction, Timer},
     },
-    utils::{Logical, Point, Rectangle, Transform},
+    utils::{Logical, Point, Rectangle, Size, Transform},
 };
 use tracing::{debug, info, warn};
 
 use crate::{
     apps::{self, AppInfo, DesktopApp},
     commands,
+    desktops::Desktop,
     focus::{WindowId, entries},
     group::Groups,
     icon::IconCache,
@@ -61,7 +66,7 @@ use crate::{
     state::State,
     switcher::{
         BACKGROUND, Canvas, Entry, HIGHLIGHT, Image, NAME_COLOR, PLACEHOLDER, SwitcherElement,
-        TEXT_COLOR, TextStyle, app_id_and_title, entry_thumbnails, image_src, load_font,
+        TEXT_COLOR, TextStyle, Thumbnail, app_id_and_title, entry_thumbnails, image_src, load_font,
         text_width, tint,
     },
     system::SystemAction,
@@ -123,6 +128,9 @@ const BTN_MIDDLE: u32 = 0x112;
 pub struct OverviewState {
     open: bool,
     query: String,
+    /// The desktops shown while zoomed out.
+    desktops: Vec<usize>,
+    highlighted_desktop: Option<usize>,
 }
 
 pub struct Overview {
@@ -145,6 +153,10 @@ pub struct Overview {
     /// closes its front window. When all of them go away, the highlight
     /// stays at the same position instead.
     selected_windows: Vec<WindowId>,
+    /// The highlighted desktop while zoomed out to all desktops, `None`
+    /// while not. The highlight stays on it when the desktops shown change,
+    /// and goes to the current one when it is no longer among them.
+    selected_desktop: Option<Desktop>,
     /// The installed applications, read when the overview opens.
     apps: Vec<DesktopApp>,
     /// The last file search's results.
@@ -257,6 +269,10 @@ enum Item {
         /// The box the live preview is fitted into.
         thumb: Rectangle<i32, Logical>,
     },
+    Desktop {
+        desktop: Desktop,
+        thumb: Rectangle<i32, Logical>,
+    },
     App {
         index: usize,
         name: String,
@@ -303,6 +319,15 @@ fn ranked(system: Vec<(u8, SystemAction)>, apps: Vec<(u8, usize)>, max: usize) -
     all.into_iter().map(|(_, ranked)| ranked).collect()
 }
 
+impl Item {
+    fn desktop(&self) -> Option<Desktop> {
+        match self {
+            Item::Desktop { desktop, .. } => Some(*desktop),
+            _ => None,
+        }
+    }
+}
+
 impl Overview {
     pub fn new(loop_handle: &LoopHandle<'static, State>) -> anyhow::Result<Self> {
         let (sender, receiver) = channel::channel();
@@ -323,6 +348,7 @@ impl Overview {
             caret_image: None,
             selected: 0,
             selected_windows: Vec::new(),
+            selected_desktop: None,
             apps: Vec::new(),
             files: Vec::new(),
             search_seq: 0,
@@ -337,10 +363,20 @@ impl Overview {
     }
 
     pub fn state(&self) -> OverviewState {
+        let items = self.scene.iter().flat_map(|scene| &scene.items);
         OverviewState {
             open: self.open,
             query: self.query.clone(),
+            desktops: items
+                .filter_map(|placed| placed.item.desktop())
+                .map(Desktop::number)
+                .collect(),
+            highlighted_desktop: self.selected_desktop.map(Desktop::number),
         }
+    }
+
+    pub fn shows_desktops(&self) -> bool {
+        self.selected_desktop.is_some()
     }
 
     pub fn covers(&self, output: &Output) -> bool {
@@ -374,7 +410,7 @@ impl Overview {
             Item::Window { entry, .. } => entry.load_icon(&mut self.icons, px(ICON_SIZE)),
             Item::App { icon, .. } => self.icons.themed(icon.as_deref()?, px(ROW_ICON)),
             Item::System { action } => self.load_action_icon(action.icon_name(), px(ROW_ICON)),
-            Item::File { .. } => None,
+            Item::File { .. } | Item::Desktop { .. } => None,
         }
     }
 
@@ -480,10 +516,10 @@ impl Overview {
     }
 
     /// The highlighted window, or None when the highlight is on a search
-    /// result or nothing is shown. For a group's tile it is the most
-    /// recently used member, the one in front, which the window shortcuts
-    /// such as `Super+q` act on. Uses the highlight as last moved, which
-    /// may not have been drawn yet.
+    /// result or a desktop, or nothing is shown. For a group's tile it is
+    /// the most recently used member, the one in front, which the window
+    /// shortcuts such as `Super+q` act on. Uses the highlight as last moved,
+    /// which may not have been drawn yet.
     pub fn highlighted_window(&self) -> Option<WindowId> {
         // The windows show only without a query; the last drawn scene may
         // still have them for a moment after typing.
@@ -509,6 +545,10 @@ impl Overview {
                 _ => None,
             })
             .unwrap_or_default();
+        self.selected_desktop = self
+            .scene
+            .as_ref()
+            .and_then(|scene| scene.items.get(index)?.item.desktop());
     }
 
     /// The highlighted tile's windows, all of a group's, if `pos` is on its
@@ -567,6 +607,7 @@ impl State {
         self.overview.caret = 0;
         self.overview.selected = 0;
         self.overview.selected_windows.clear();
+        self.overview.selected_desktop = None;
         self.overview.files.clear();
         self.overview.apps = apps::all_apps();
         self.overview.cache = None;
@@ -579,6 +620,19 @@ impl State {
         self.refresh_pointer_focus();
     }
 
+    /// Zooms the open overview out to all desktops, with the current one
+    /// highlighted.
+    pub fn zoom_overview(&mut self) {
+        if !self.overview.open {
+            return;
+        }
+        info!("overview zoomed out to the desktops");
+        self.overview.selected_desktop = Some(self.desktops.current());
+        self.overview.selected_windows.clear();
+        // No key or click may act on the windows it showed.
+        self.overview.scene = None;
+    }
+
     pub fn close_overview(&mut self) {
         if !self.overview.open {
             return;
@@ -589,6 +643,7 @@ impl State {
         self.overview.caret = 0;
         self.overview.selected = 0;
         self.overview.selected_windows.clear();
+        self.overview.selected_desktop = None;
         self.stop_blink();
         // Before the panel, which stays on screen while it has a menu.
         self.close_layer_menu();
@@ -628,6 +683,10 @@ impl State {
     fn query_changed(&mut self) {
         self.overview.selected = 0;
         self.overview.selected_windows.clear();
+        if self.overview.selected_desktop.take().is_some() {
+            // The pointer or Return must not act on the desktops it showed.
+            self.overview.scene = None;
+        }
         self.restart_blink();
         self.search_files();
     }
@@ -839,8 +898,16 @@ impl State {
 
     fn activate_item(&mut self, item: Item) {
         let child_env = self.child_env();
-        self.close_overview();
+        // Switching desktop closes the overview itself, once no window of the
+        // desktop left behind can get the keyboard.
+        if item.desktop().is_none() {
+            self.close_overview();
+        }
         match item {
+            Item::Desktop { desktop, .. } => {
+                info!(desktop = desktop.number(), "desktop picked in the overview");
+                self.switch_desktop(desktop);
+            }
             Item::Window { entry, .. } => {
                 // Focusing a group's most recently used member raises the
                 // rest of the group with it.
@@ -880,15 +947,55 @@ impl State {
         }
     }
 
+    /// The area the outputs cover together, which a desktop spans.
+    fn desktop_screen(&self) -> Option<Rectangle<i32, Logical>> {
+        self.space
+            .outputs()
+            .filter_map(|output| self.space.output_geometry(output))
+            .reduce(Rectangle::merge)
+    }
+
+    /// Lays the desktops to choose from out in `content`, and returns them
+    /// with the number of columns.
+    fn desktop_items(
+        &mut self,
+        content: Rectangle<i32, Logical>,
+        screen: Size<i32, Logical>,
+    ) -> (Vec<Placed>, usize) {
+        let desktops = self.desktops.choices();
+        let position = |desktop| desktops.iter().position(|&d| d == desktop);
+        self.overview.selected = self
+            .overview
+            .selected_desktop
+            .and_then(position)
+            .or_else(|| position(self.desktops.current()))
+            .unwrap_or(0);
+        let (boxes, columns) = grid(desktops.len(), content, (screen.w, screen.h));
+        let items = desktops
+            .into_iter()
+            .zip(boxes)
+            .map(|(desktop, thumb)| Placed {
+                tile: tile_around(thumb),
+                item: Item::Desktop { desktop, thumb },
+            })
+            .collect();
+        (items, columns)
+    }
+
     /// Lays the overview out for `output`: the date, the search field and
-    /// either the windows, most recently used first, or the results.
+    /// either the windows, most recently used first, the desktops or the
+    /// results.
     fn overview_scene(&mut self, output: &Output) -> Option<Scene> {
         let geometry = self.space.output_geometry(output)?;
         let area = layer_map_for_output(output).non_exclusive_zone();
         let screen = (geometry.size.w, geometry.size.h);
         let query = self.overview.query.clone();
         let system = self.offered_system_actions();
-        let (items, columns, empty) = if query.trim().is_empty() {
+        let (items, columns, empty) = if self.overview.shows_desktops() {
+            let (items, columns) =
+                self.desktop_items(content_area(area), self.desktop_screen()?.size);
+            (items, columns, None)
+        } else if query.trim().is_empty() {
             // Unmapped windows are left out before the groups are found, so
             // a group whose most recent member is not shown yet still gets
             // its tile, at its most recent shown member.
@@ -929,14 +1036,7 @@ impl State {
                 .into_iter()
                 .zip(boxes)
                 .map(|(entry, thumb)| Placed {
-                    tile: Rectangle::new(
-                        thumb.loc - Point::from((TILE_PADDING, TILE_PADDING)),
-                        (
-                            thumb.size.w + 2 * TILE_PADDING,
-                            thumb.size.h + NAME_HEIGHT + TILE_PADDING,
-                        )
-                            .into(),
-                    ),
+                    tile: tile_around(thumb),
                     item: Item::Window { entry, thumb },
                 })
                 .collect::<Vec<_>>();
@@ -1016,6 +1116,10 @@ impl State {
             }) => entry.windows.clone(),
             _ => Vec::new(),
         };
+        self.overview.selected_desktop = scene
+            .items
+            .get(scene.selected)
+            .and_then(|placed| placed.item.desktop());
         let scale = output.current_scale().fractional_scale();
         // Whole physical pixels, so the images are not blurred.
         let origin = scene
@@ -1024,13 +1128,21 @@ impl State {
             .to_f64()
             .to_physical(scale)
             .to_i32_round::<i32>();
-        let tiles: Vec<_> = scene
+        let desktop_screen = self.desktop_screen();
+        let thumbnails: Vec<Thumbnail> = scene
             .items
             .iter()
             .filter_map(|placed| match &placed.item {
-                Item::Window { entry, thumb } => {
-                    Some((self.thumbnail_places(&entry.windows), *thumb))
-                }
+                Item::Window { entry, thumb } => Some(Thumbnail {
+                    places: self.thumbnail_places(&entry.windows),
+                    screen: None,
+                    thumb: *thumb,
+                }),
+                Item::Desktop { desktop, thumb } => Some(Thumbnail {
+                    places: self.desktop_places(*desktop),
+                    screen: desktop_screen,
+                    thumb: *thumb,
+                }),
                 _ => None,
             })
             .collect();
@@ -1079,14 +1191,13 @@ impl State {
             }
         }
         elements.push(SwitcherElement::Image(above));
-        for (places, thumb) in &tiles {
+        for thumbnail in &thumbnails {
             // The thumbnail boxes are relative to the output already.
             elements.extend(entry_thumbnails(
                 renderer,
                 &self.space,
                 &self.windows,
-                places,
-                *thumb,
+                thumbnail,
                 Point::default(),
                 output,
             ));
@@ -1118,6 +1229,19 @@ fn tile_of(tiles: &[Vec<WindowId>], remembered: &[WindowId]) -> Option<usize> {
     remembered
         .iter()
         .find_map(|id| tiles.iter().position(|tile| tile.contains(id)))
+}
+
+/// The tile of a window or desktop drawn in `thumb`: with room around it and
+/// for the name under it.
+fn tile_around(thumb: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+    Rectangle::new(
+        thumb.loc - Point::from((TILE_PADDING, TILE_PADDING)),
+        (
+            thumb.size.w + 2 * TILE_PADDING,
+            thumb.size.h + NAME_HEIGHT + TILE_PADDING,
+        )
+            .into(),
+    )
 }
 
 /// The name under a window's tile: its title, or a group's titles, or the
@@ -1267,6 +1391,20 @@ fn draw(
         );
     }
 
+    let draw_name = |below: &mut Canvas, thumb: (f32, f32, f32, f32), name: &str| {
+        if let Some(font) = font {
+            let middle = thumb.1 + thumb.3 + (ICON_OVERHANG + NAME_HEIGHT) as f32 * s / 2.0;
+            below.centred_text(
+                font,
+                name,
+                style(NAME_SIZE, NAME_COLOR),
+                thumb.0 + thumb.2 / 2.0,
+                thumb.2,
+                middle,
+            );
+        }
+    };
+
     for (index, placed) in scene.items.iter().enumerate() {
         let tile = rect(placed.tile);
         if index == scene.selected {
@@ -1295,17 +1433,13 @@ fn draw(
                     let button = rect(close_button(*thumb_box));
                     draw_close_button(&mut above, button);
                 }
-                if let Some(font) = font {
-                    let middle = thumb.1 + thumb.3 + (ICON_OVERHANG + NAME_HEIGHT) as f32 * s / 2.0;
-                    below.centred_text(
-                        font,
-                        label(entry),
-                        style(NAME_SIZE, NAME_COLOR),
-                        thumb.0 + thumb.2 / 2.0,
-                        thumb.2,
-                        middle,
-                    );
-                }
+                draw_name(&mut below, thumb, label(entry));
+            }
+            Item::Desktop { desktop, thumb } => {
+                let thumb = rect(*thumb);
+                below.rounded_rect(thumb, 6.0 * s, THUMB_BACKGROUND);
+                let name = format!("Desktop {}", desktop.number());
+                draw_name(&mut below, thumb, &name);
             }
             Item::App { name, detail, .. } => {
                 let icon_box = row_icon_box(tile, s);

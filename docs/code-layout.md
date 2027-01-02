@@ -8,7 +8,7 @@
 | `src/desktops.rs` | The nine desktops: which desktop each window is on, and the focus history and stacking order of those not shown (no Smithay, unit tested); switching desktop, and moving and pinning windows |
 | `src/minimize.rs` | Minimizing windows with their dialogs, and restoring them when they are focused or picked |
 | `src/keyboard.rs` | Keybinding state machine, including the Super tap (no Smithay, unit tested) |
-| `src/keymap.rs` | Picks the keyboard layout: config, `XKB_DEFAULT_*`, then the system keyboard |
+| `src/keymap.rs` | Picks the keyboard layout: config, `XKB_DEFAULT_*`, then the system keyboard; checks that it exists |
 | `src/outputs.rs` | Where the monitors go next to each other, and keeping the pointer on them (no Smithay, unit tested) |
 | `src/state.rs` | Compositor state and focus/layout plumbing |
 | `src/window.rs` | Managed window and its configure logic |
@@ -30,6 +30,7 @@
 | `src/osd.rs` | On-screen brightness and volume indicator |
 | `src/reload.rs` | Applies the config file again when it is saved |
 | `src/config_edit.rs` | `rustwm config get\|set\|unset\|path`: reads and edits `config.toml` keeping its formatting (`toml_edit`), checks it with `Config::parse` and replaces it atomically (no Smithay, unit tested); the arguments are parsed in `src/main.rs` |
+| `resources/rustwm-settings` | The settings window (Python, GTK 4 and libadwaita), which reads and writes through `rustwm config`; its logic is tested in `tests/test_rustwm_settings.py` |
 | `src/panel.rs` | Starts the panel, slides it in and out in auto-hide mode and lays windows out beside it while it shows |
 | `src/layer_popup.rs` | Tooltips and menus of the panel and other layer surfaces in front of the overview: drawing them, and a menu's hold on the input |
 | `src/winit.rs` | Nested backend, and drawing a frame of an output, shared with the headless backend |
