@@ -4,12 +4,13 @@ use std::time::Duration;
 
 use smithay::{
     backend::input::{
-        AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent,
-        KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
+        AbsolutePositionEvent, Axis, AxisSource, ButtonState, Device, DeviceCapability, Event,
+        InputBackend, InputEvent, KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
+        PointerMotionEvent,
     },
     desktop::layer_map_for_output,
     input::{
-        keyboard::{FilterResult, KeyboardTarget, Keycode, Keysym, KeysymHandle},
+        keyboard::{FilterResult, KeyboardTarget, Keycode, Keysym, KeysymHandle, ModifiersState},
         pointer::{AxisFrame, ButtonEvent, MotionEvent, RelativeMotionEvent},
     },
     reexports::calloop::timer::{TimeoutAction, Timer},
@@ -64,6 +65,12 @@ impl State {
             }
             InputEvent::PointerAxis { event } => {
                 self.handle_pointer_axis(AxisInput::from_event::<I>(&event), event.time_msec())
+            }
+            // The releases of the keys held on it may never come.
+            InputEvent::DeviceRemoved { device }
+                if device.has_capability(DeviceCapability::Keyboard) =>
+            {
+                self.screenshot_overlay_stop_glide();
             }
             _ => {}
         }
@@ -244,12 +251,7 @@ impl State {
             serial,
             time,
             |state, mods, handle| {
-                let mods = Mods {
-                    logo: mods.logo,
-                    alt: mods.alt,
-                    ctrl: mods.ctrl,
-                    shift: mods.shift,
-                };
+                let mods = binding_mods(mods);
                 let commands = &state.config.commands;
                 let key = match classify_with_shift(&handle) {
                     // An empty command leaves the key to the client.
@@ -317,6 +319,15 @@ impl State {
                 self.start_key_repeat(keycode.raw(), action, typed);
             }
         }
+
+        // The overlay's held arrows glide the area on a timer of their own
+        // rather than repeating: two of them combine, and the releases and
+        // the modifiers matter, so it hears of every key.
+        let arrow = match action {
+            Some(Action::ScreenshotMove { direction, .. }) => Some(direction),
+            _ => None,
+        };
+        self.screenshot_overlay_key(keycode.raw(), arrow, pressed, binding_mods(&mods));
     }
 
     /// Runs `action`; `typed` is the character of a key typed into the
@@ -394,6 +405,9 @@ impl State {
             }
             Action::ScreenshotOverlay { area } => self.open_screenshot_overlay(area),
             Action::ScreenshotConfirm => self.screenshot_overlay_confirm(),
+            Action::ScreenshotMove { direction, far } => {
+                self.screenshot_overlay_move(direction, far);
+            }
             Action::ScreenshotCancel => self.screenshot_overlay_cancel(),
             Action::SharePickMove { forward } => self.share_picker_step(forward),
             Action::SharePickRow { down } => self.share_picker_row(down),
@@ -798,16 +812,26 @@ fn classify_with_shift(handle: &KeysymHandle<'_>) -> Key {
     }
 }
 
+/// The modifiers the bindings look at.
+fn binding_mods(mods: &ModifiersState) -> Mods {
+    Mods {
+        logo: mods.logo,
+        alt: mods.alt,
+        ctrl: mods.ctrl,
+        shift: mods.shift,
+    }
+}
+
 fn classify(sym: Keysym) -> Key {
     match sym {
         Keysym::Super_L | Keysym::Super_R => Key::Super,
         Keysym::Alt_L | Keysym::Alt_R => Key::Alt,
         Keysym::Tab | Keysym::ISO_Left_Tab => Key::Tab,
         Keysym::Escape => Key::Escape,
-        Keysym::Left => Key::Arrow(Direction::Left),
-        Keysym::Right => Key::Arrow(Direction::Right),
-        Keysym::Up => Key::Arrow(Direction::Up),
-        Keysym::Down => Key::Arrow(Direction::Down),
+        Keysym::Left | Keysym::KP_Left => Key::Arrow(Direction::Left),
+        Keysym::Right | Keysym::KP_Right => Key::Arrow(Direction::Right),
+        Keysym::Up | Keysym::KP_Up => Key::Arrow(Direction::Up),
+        Keysym::Down | Keysym::KP_Down => Key::Arrow(Direction::Down),
         Keysym::BackSpace => Key::Backspace,
         Keysym::Delete | Keysym::KP_Delete => Key::Delete,
         Keysym::Home | Keysym::KP_Home => Key::Home,

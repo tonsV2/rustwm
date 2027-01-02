@@ -203,7 +203,7 @@ Any app connected to rustwm can do this, except Flatpak apps (see below).
 
 `Print` freezes the screen and opens an overlay to choose what to save, open menus included. The bar at the bottom picks what:
 
-- **Area**: drag to select, drag inside the area to move it and its handles to resize it. `Enter`, `Space` or the Capture button saves it.
+- **Area**: drag to select, drag inside the area to move it and its handles to resize it. A press of an arrow key moves it a pixel, with Shift ten. Holding one glides it, slowly at first and then faster, and with Shift four times as fast up to the same top speed; two arrows held together go diagonally, and at an edge of the screen the area slides along it. The glide starts once the arrows have been held unchanged for the key repeat delay (`keyboard.repeat_delay`, but at least 150 ms). `Enter`, `Space` or the Capture button saves it.
 - **Screen**: click a screen to save it whole. With more than one, the others are dimmed.
 - **Window**: click a window to save it as `Alt+Print` does. The one under the pointer is not dimmed and has a border. It is drawn as it is when you click, not as it was when the screen froze.
 

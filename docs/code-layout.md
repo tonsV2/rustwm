@@ -31,7 +31,7 @@
 | `src/xwayland.rs` | Starts xwayland-satellite for X11 apps |
 | `src/commands.rs` | Runs the brightness and volume key commands |
 | `src/capture/` | Screen capture protocols (wlr-screencopy, ext-image-copy-capture) for screenshots and sharing the screen or a window; drawn in `src/handlers/capture.rs`, with the window list in `src/handlers/foreign_toplevel.rs` |
-| `src/screenshot/` | The screenshots rustwm takes itself: encoding them and the notification (`mod.rs`), the directory and file names (`file.rs`), pasting them from the clipboard (`clipboard.rs`), and the overlay to select an area, a screen or a window: selecting (`machine.rs`, no Smithay, unit tested), drawing and geometry (`draw.rs`, no Smithay, unit tested) and its input and rendering (`overlay.rs`); drawn in `src/handlers/capture.rs` |
+| `src/screenshot/` | The screenshots rustwm takes itself: encoding them and the notification (`mod.rs`), the directory and file names (`file.rs`), pasting them from the clipboard (`clipboard.rs`), and the overlay to select an area, a screen or a window: selecting (`machine.rs`, no Smithay, unit tested), how far held arrow keys move the area (`glide.rs`, no Smithay, unit tested), drawing and geometry (`draw.rs`, no Smithay, unit tested) and its input and rendering (`overlay.rs`); drawn in `src/handlers/capture.rs` |
 | `src/share_picker.rs` | The picker of what to share, drawn with the switcher's grid: its choices (unit tested), input, and answering the program that asked |
 | `src/osd.rs` | On-screen brightness and volume indicator |
 | `src/reload.rs` | Applies the config file again when it is saved |
