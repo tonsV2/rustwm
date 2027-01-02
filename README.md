@@ -27,6 +27,7 @@ Log out and pick "rustwm" from the gear menu on the login screen. Run `make && s
 | `Super+Tab` / `Super+Shift+Tab` | Next / previous window in the group |
 | `Ctrl+Super+Left` / `Ctrl+Super+Right` | Show the previous / next desktop |
 | `Super+1` … `Super+9` / `Super+Shift+1` … `Super+Shift+9` | Show desktop 1 to 9 / move the window to that desktop |
+| `Super+Shift+Left` / `Super+Shift+Right` | Move the window to the monitor on that side |
 | `Super+p` | Pin the window to every desktop, or unpin it |
 | `Super+Return` / `Super+f` / `Super+b` | Terminal / file manager / browser |
 | `Super+q` or `Alt+F4` | Close the window |

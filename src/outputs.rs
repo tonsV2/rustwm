@@ -113,6 +113,25 @@ fn shared(a: &Rect, b: &Rect) -> (i32, i32) {
     )
 }
 
+/// The nearest of `outputs` that lies wholly to the right of `from`, or to its
+/// left. Of several equally near, the one most level with it.
+pub fn beside(from: Rect, outputs: &[Rect], right: bool) -> Option<usize> {
+    let gap = |to: &Rect| {
+        if right {
+            to.x - (from.x + from.width)
+        } else {
+            from.x - (to.x + to.width)
+        }
+    };
+    let middle = |output: &Rect| 2 * output.y + output.height;
+    (0..outputs.len())
+        .filter(|&index| gap(&outputs[index]) >= 0)
+        .min_by_key(|&index| {
+            let to = &outputs[index];
+            (gap(to), middle(to).abs_diff(middle(&from)))
+        })
+}
+
 /// The point nearest to (`x`, `y`) that is on one of `outputs`, or the point
 /// itself without any.
 pub fn clamp(x: f64, y: f64, outputs: &[Rect]) -> (f64, f64) {
@@ -230,6 +249,33 @@ mod tests {
         let all = outputs(&[("A", FULL_HD), ("C", FULL_HD), ("B", FULL_HD)]);
         assert_eq!(arrange(&all, &monitors), [(0, 0), (3840, 0), (1920, 0)]);
         assert_eq!(arrange(&all[..2], &monitors), [(0, 0), (1920, 0)]);
+    }
+
+    #[test]
+    fn the_output_beside_another() {
+        let row = [
+            Rect::new(0, 0, 1920, 1080),
+            Rect::new(1920, 0, 1280, 1024),
+            Rect::new(3200, 0, 2560, 1440),
+        ];
+        assert_eq!(beside(row[0], &row, true), Some(1));
+        assert_eq!(beside(row[1], &row, true), Some(2));
+        assert_eq!(beside(row[2], &row, true), None);
+        assert_eq!(beside(row[2], &row, false), Some(1));
+        assert_eq!(beside(row[0], &row, false), None);
+        assert_eq!(beside(row[0], &row[..1], true), None);
+    }
+
+    #[test]
+    fn the_most_level_of_two_outputs_beside_another() {
+        let outputs = [
+            Rect::new(0, 1080, 1920, 1080),
+            Rect::new(1920, 0, 1920, 1080),
+            Rect::new(1920, 1080, 1920, 1080),
+        ];
+        assert_eq!(beside(outputs[0], &outputs, true), Some(2));
+        assert_eq!(beside(outputs[1], &outputs, false), Some(0));
+        assert_eq!(beside(outputs[1], &outputs, true), None);
     }
 
     #[test]
