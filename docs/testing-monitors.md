@@ -32,6 +32,16 @@ With one monitor first, then with all of them:
 - [ ] Close and open the lid, if that turns the laptop's panel off.
 - [ ] With more monitors than the GPU can drive, or one at a very high resolution, the others keep working.
 
+With `wlr-randr` and `kanshi` installed, in a terminal:
+
+- [ ] `wlr-randr` names each monitor's make and model, and lists its modes.
+- [ ] `wlr-randr --output DP-1 --mode 1920x1080`, with a listed mode and your own connector's name: the picture fills the monitor, and the other one keeps its picture. Then back to the preferred mode.
+- [ ] `--scale 1.5` stays sharp, and `--transform 90` turns the picture, with the pointer moving the right way.
+- [ ] `--off` turns one off and moves its windows to the other; `--on` brings it back. Turning off the last one is refused.
+- [ ] With one turned off, unplug the other: the first comes on again.
+- [ ] `kanshi` with a docked and an undocked profile: each is applied when you plug in or unplug the monitor.
+- [ ] After a mode change, `Super+l`, `wlopm --off '*'` and switching consoles still work.
+
 If a monitor stops showing new frames, everything can stand still once, for about 10 seconds, when the session locks, that monitor is turned off or on, or it is unplugged. That is expected with a monitor that is already broken; wait it out.
 
 ## Send

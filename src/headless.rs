@@ -27,6 +27,10 @@ use smithay::{
 use tracing::{info, warn};
 
 use crate::{
+    config::OutputConfig,
+    edid::Identity,
+    output_config::{Head, Override, SCALES},
+    output_layout,
     state::{Backend, State},
     winit::{FrameContent, create_dmabuf_global, draw_frame, finish_frame},
 };
@@ -34,10 +38,19 @@ use crate::{
 const REFRESH_MHZ: i32 = 60_000;
 const FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 60);
 const DEFAULT_OUTPUTS: &str = "1920x1080@1";
+/// Every monitor has this mode besides its own, so that tests can switch.
+const SECOND_MODE: (i32, i32) = (1280, 720);
 
 pub struct HeadlessData {
     pub renderer: GlesRenderer,
+    /// Those plugged in, on or off.
+    monitors: Vec<HeadlessMonitor>,
     outputs: Vec<HeadlessOutput>,
+}
+
+struct HeadlessMonitor {
+    name: String,
+    spec: OutputSpec,
 }
 
 pub struct HeadlessOutput {
@@ -53,6 +66,7 @@ pub fn init_backend(dh: &DisplayHandle) -> anyhow::Result<(HeadlessData, DmabufS
     let dmabuf_state = create_dmabuf_global(dh, &renderer);
     let headless = HeadlessData {
         renderer,
+        monitors: Vec::new(),
         outputs: Vec::new(),
     };
     Ok((headless, dmabuf_state))
@@ -83,17 +97,41 @@ pub fn run(state: &mut State) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Adds an output under the first free name and renders it at 60 Hz until it
-/// is removed.
+/// Plugs in a monitor under the first free name.
 pub fn add_output(state: &mut State, spec: OutputSpec) -> anyhow::Result<()> {
     let Backend::Headless(headless) = &mut state.backend else {
         return Ok(());
     };
     let name = (1..)
         .map(|number| format!("HEADLESS-{number}"))
-        .find(|name| headless.outputs.iter().all(|o| &o.output.name() != name))
+        .find(|name| headless.monitors.iter().all(|m| &m.name != name))
         .context("no free output name")?;
-    let created = create_output(&state.display_handle, &mut headless.renderer, name, spec)?;
+    headless.monitors.push(HeadlessMonitor {
+        name: name.clone(),
+        spec,
+    });
+    turn_on(state, &name)
+}
+
+/// Creates the output of a monitor that is plugged in and renders it at 60 Hz
+/// until it is turned off.
+pub fn turn_on(state: &mut State, name: &str) -> anyhow::Result<()> {
+    let settings = state.output_override(name);
+    let Backend::Headless(headless) = &mut state.backend else {
+        return Ok(());
+    };
+    let monitor = headless
+        .monitors
+        .iter()
+        .find(|monitor| monitor.name == name)
+        .with_context(|| format!("no output {name:?}"))?;
+    let created = create_output(
+        &state.display_handle,
+        &mut headless.renderer,
+        monitor,
+        &settings,
+        &state.config.output,
+    )?;
     let output = created.output.clone();
     headless.outputs.push(created);
     state.add_output(&output);
@@ -110,54 +148,156 @@ pub fn add_output(state: &mut State, spec: OutputSpec) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Removes the output called `name`; false if there is none.
+/// Unplugs the monitor called `name`; false if there is none.
 pub fn remove_output(state: &mut State, name: &str) -> bool {
     let Backend::Headless(headless) = &mut state.backend else {
         return false;
     };
-    let Some(index) = headless
-        .outputs
-        .iter()
-        .position(|o| o.output.name() == name)
-    else {
+    let Some(index) = headless.monitors.iter().position(|m| m.name == name) else {
         return false;
+    };
+    headless.monitors.remove(index);
+    let connected: Vec<String> = headless.monitors.iter().map(|m| m.name.clone()).collect();
+    let mut outputs = headless.outputs.iter().map(|o| &o.output);
+    let output = outputs.find(|output| output.name() == name).cloned();
+    state.keep_overrides_of(&connected);
+    if let Some(output) = output {
+        turn_off(state, &output);
+    }
+    for name in state.release_turned_off_outputs() {
+        if let Err(err) = turn_on(state, &name) {
+            warn!(%err, output = name, "failed to turn on the output");
+        }
+    }
+    true
+}
+
+pub fn turn_off(state: &mut State, output: &Output) {
+    let Backend::Headless(headless) = &mut state.backend else {
+        return;
+    };
+    let Some(index) = headless.outputs.iter().position(|o| &o.output == output) else {
+        return;
     };
     let removed = headless.outputs.remove(index);
     state.remove_output(&removed.output);
     state.display_handle.disable_global::<State>(removed.global);
-    true
+}
+
+/// Resizes the offscreen picture; false when the GPU has no memory for it.
+pub fn set_mode(state: &mut State, output: &Output, mode: Mode) -> bool {
+    let Backend::Headless(HeadlessData {
+        renderer, outputs, ..
+    }) = &mut state.backend
+    else {
+        return false;
+    };
+    let Some(target) = outputs.iter_mut().find(|o| &o.output == output) else {
+        return false;
+    };
+    match create_buffer(renderer, mode) {
+        Ok(buffer) => {
+            target.buffer = buffer;
+            output.change_current_state(Some(mode), None, None, None);
+            true
+        }
+        Err(err) => {
+            warn!(%err, "failed to change the mode");
+            false
+        }
+    }
+}
+
+pub fn heads(headless: &HeadlessData, config: &OutputConfig) -> Vec<Head> {
+    let head = |monitor: &HeadlessMonitor| {
+        let mut outputs = headless.outputs.iter().map(|o| &o.output);
+        let output = outputs.find(|output| output.name() == monitor.name);
+        Head {
+            name: monitor.name.clone(),
+            identity: identity(),
+            size_mm: (0, 0),
+            modes: monitor.modes(),
+            preferred: Some(monitor.own_mode()),
+            default_scale: monitor.default_scale(config),
+            can_rotate: true,
+            active: output.and_then(output_layout::active),
+        }
+    };
+    headless.monitors.iter().map(head).collect()
+}
+
+fn identity() -> Identity {
+    Identity {
+        make: "rustwm".into(),
+        model: "headless".into(),
+        serial: None,
+    }
+}
+
+impl HeadlessMonitor {
+    fn own_mode(&self) -> Mode {
+        mode((self.spec.width, self.spec.height))
+    }
+
+    fn modes(&self) -> Vec<Mode> {
+        let mut modes = vec![self.own_mode()];
+        if !modes.contains(&mode(SECOND_MODE)) {
+            modes.push(mode(SECOND_MODE));
+        }
+        modes
+    }
+
+    /// The config file's scale, or else the one it was plugged in with.
+    fn default_scale(&self, config: &OutputConfig) -> f64 {
+        config
+            .scale_of(&self.name)
+            .map_or(self.spec.scale, |scale| {
+                scale.clamp(*SCALES.start(), *SCALES.end())
+            })
+    }
+}
+
+fn mode(size: (i32, i32)) -> Mode {
+    Mode {
+        size: size.into(),
+        refresh: REFRESH_MHZ,
+    }
+}
+
+fn create_buffer(renderer: &mut GlesRenderer, mode: Mode) -> anyhow::Result<GlesRenderbuffer> {
+    renderer
+        .create_buffer(Fourcc::Abgr8888, (mode.size.w, mode.size.h).into())
+        .context("failed to create an offscreen buffer")
 }
 
 fn create_output(
     dh: &DisplayHandle,
     renderer: &mut GlesRenderer,
-    name: String,
-    spec: OutputSpec,
+    monitor: &HeadlessMonitor,
+    settings: &Override,
+    config: &OutputConfig,
 ) -> anyhow::Result<HeadlessOutput> {
-    let mode = Mode {
-        size: (spec.width, spec.height).into(),
-        refresh: REFRESH_MHZ,
-    };
+    let mode = settings.mode.unwrap_or(monitor.own_mode());
+    let Identity { make, model, .. } = identity();
     let output = Output::new(
-        name,
+        monitor.name.clone(),
         PhysicalProperties {
             size: (0, 0).into(),
             subpixel: Subpixel::Unknown,
-            make: "rustwm".into(),
-            model: "headless".into(),
+            make,
+            model,
         },
     );
-    let scale = if spec.scale.fract() == 0.0 {
-        Scale::Integer(spec.scale as i32)
-    } else {
-        Scale::Fractional(spec.scale)
-    };
-    output.change_current_state(Some(mode), Some(Transform::Normal), Some(scale), None);
-    output.set_preferred(mode);
+    let scale = settings.scale.unwrap_or(monitor.default_scale(config));
+    output.change_current_state(
+        Some(mode),
+        Some(settings.transform.unwrap_or(Transform::Normal)),
+        Some(Scale::Fractional(scale)),
+        None,
+    );
+    output.set_preferred(monitor.own_mode());
 
-    let buffer = renderer
-        .create_buffer(Fourcc::Abgr8888, (spec.width, spec.height).into())
-        .context("failed to create an offscreen buffer")?;
+    let buffer = create_buffer(renderer, mode)?;
     let damage_tracker = OutputDamageTracker::from_output(&output);
     let global = output.create_global::<State>(dh);
     Ok(HeadlessOutput {
@@ -178,7 +318,10 @@ fn render(state: &mut State, output: &Output) -> bool {
     }
     let content = FrameContent::gather(state, output);
     let hidden = content.hidden();
-    let Backend::Headless(HeadlessData { renderer, outputs }) = &mut state.backend else {
+    let Backend::Headless(HeadlessData {
+        renderer, outputs, ..
+    }) = &mut state.backend
+    else {
         return false;
     };
     let Some(target) = outputs.iter_mut().find(|o| &o.output == output) else {

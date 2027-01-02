@@ -58,6 +58,11 @@ impl OutputConfig {
             .or(self.scale)
     }
 
+    /// The configured position of the monitor on connector `name`.
+    pub fn position_of(&self, name: &str) -> Option<(i32, i32)> {
+        self.monitor.get(name)?.position()
+    }
+
     /// What is wrong with the values, which TOML alone cannot check.
     fn problem(&self) -> Option<String> {
         self.monitor.iter().find_map(|(name, monitor)| {
@@ -79,7 +84,7 @@ impl OutputConfig {
 
 /// How far from the origin a monitor may be placed; far beyond any real
 /// arrangement, and small enough that adding monitor sizes cannot overflow.
-const MAX_POSITION: i32 = 100_000;
+pub const MAX_POSITION: i32 = 100_000;
 
 #[derive(Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
