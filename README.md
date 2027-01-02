@@ -8,7 +8,7 @@ Every app opens full screen. Snap windows to halves and quarters from the keyboa
 
 ```sh
 sudo dnf install cargo mesa-libEGL-devel libxkbcommon-devel wayland-devel libseat-devel libinput-devel mesa-libgbm-devel libdrm-devel systemd-devel
-sudo dnf install waybar network-manager-applet mako swaylock swayidle wlopm grim slurp xdg-desktop-portal-wlr fuzzel brightnessctl plocate xwayland-satellite upower
+sudo dnf install waybar network-manager-applet mako swaylock swayidle wlopm grim slurp xdg-desktop-portal-wlr fuzzel brightnessctl plocate xwayland-satellite upower python3-gobject gtk4 libadwaita
 make
 sudo make install
 ```
@@ -20,11 +20,14 @@ Log out and pick "rustwm" from the gear menu on the login screen. Run `make && s
 | Keys | Action |
 | --- | --- |
 | `Super` (tap) | Overview: window previews and search |
+| `Super` (two quick taps) | Overview of the desktops, to pick one |
 | `Alt+Tab` | Switch window, most recently used first; click a thumbnail to pick it |
 | `Super+arrow` | Snap to a half; two arrows with Super held snap to a quarter; the same arrow again goes back to full screen |
 | `Super+g` / `Super+Shift+g` | Group the snapped windows on screen / take the focused window out of its group |
 | `Super+Tab` / `Super+Shift+Tab` | Next / previous window in the group |
+| `Ctrl+Super+Left` / `Ctrl+Super+Right` | Show the previous / next desktop |
 | `Super+1` … `Super+9` / `Super+Shift+1` … `Super+Shift+9` | Show desktop 1 to 9 / move the window to that desktop |
+| `Super+Shift+Left` / `Super+Shift+Right` | Move the window to the monitor on that side |
 | `Super+p` | Pin the window to every desktop, or unpin it |
 | `Super+Return` / `Super+f` / `Super+b` | Terminal / file manager / browser |
 | `Super+q` or `Alt+F4` | Close the window |
@@ -40,7 +43,7 @@ The brightness and volume keys work too; the volume keys keep your left/right ba
 
 ## Configuration
 
-Copy [resources/config.toml](resources/config.toml) to `~/.config/rustwm/config.toml`. Saving it applies the change right away; `rustwm config set input.natural_scroll true` changes a setting from the command line. See [docs/configuration.md](docs/configuration.md) for every setting.
+Search for "rustwm Settings" in the overview to change the common settings in a window. For everything else, copy [resources/config.toml](resources/config.toml) to `~/.config/rustwm/config.toml`. Saving it applies the change right away; `rustwm config set input.natural_scroll true` changes a setting from the command line. See [docs/configuration.md](docs/configuration.md) for every setting.
 
 ## More
 
