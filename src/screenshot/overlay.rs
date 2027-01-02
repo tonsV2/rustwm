@@ -44,12 +44,10 @@ use crate::{
     focus::WindowId,
     keyboard::Mods,
     layout::{Direction, Rect},
-    overview::BTN_LEFT,
+    overview::{BTN_LEFT, BTN_RIGHT},
     state::State,
     switcher::{SwitcherElement, image_src, load_font},
 };
-
-const BTN_RIGHT: u32 = 0x111;
 
 const DIM: [f32; 4] = [0.0, 0.0, 0.0, 0.5];
 const LINE: [f32; 4] = [0.95, 0.95, 0.95, 1.0];

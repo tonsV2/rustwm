@@ -1,12 +1,13 @@
 # Configuration
 
-Settings live in `~/.config/rustwm/config.toml`. Copy [resources/config.toml](../resources/config.toml) there as a starting point. Everything is optional. Saving the file applies it right away: pointer and touchpad settings, the keyboard layout and repeat, the output scale, commands, the indicator and the night light. A file with a mistake is reported in the log and the current settings stay. The panel's `command`, `position` and `mode`, `notifications.command`, `battery.command` and `[autostart]` apply the next time rustwm starts.
+Settings live in `~/.config/rustwm/config.toml`. Copy [resources/config.toml](../resources/config.toml) there as a starting point. Everything is optional. Saving the file applies it right away: pointer and touchpad settings, the keyboard layout and repeat, the outputs' scale and position, commands, the indicator and the night light. Changing a monitor's scale also replaces the one set for it by a [display tool](usage.md#display-tools) such as `kanshi`, and changing the position of a connected monitor replaces the positions a tool set for all of them. A file with a mistake is reported in the log and the current settings stay. The panel's `command`, `position` and `mode`, `notifications.command`, `battery.command` and `[autostart]` apply the next time rustwm starts.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `output.scale` | guessed from pixel density | Output scale, e.g. `1.25` |
-| `output.monitor.<name>.scale` | `output.scale` | The scale of the monitor on one connector, e.g. `[output.monitor.DP-1]` |
+| `output.monitor.<name>.scale` | `output.scale` | The scale of the monitor on one connector, e.g. `[output.monitor.DP-1]`. The log names each connector when it is used (`output added output="DP-1"`), and `ls /sys/class/drm` lists them all, as `card1-DP-1` |
 | `output.monitor.<name>.x`, `y` | in a row, a built-in panel first, then by name | Where that monitor's top left corner is relative to the others', in logical pixels (pixels divided by the scale). Set both; from the command line with `rustwm config set output.monitor.DP-1 '{ x = 0, y = 0 }'`. Monitors without a position go to the right, and if two overlap, or one touches none of the others along an edge, all go in the row |
+| `output.reconnect_wait_ms` | `10000` | How long after a monitor is disconnected its windows still go back to it when it returns, in milliseconds. `0`: they stay on the monitor they moved to |
 | `input.pointer_speed` | `0.0` | Pointer acceleration, `-1.0` to `1.0` |
 | `input.natural_scroll` | `false` | Touchpad content follows the fingers |
 | `input.tap_to_click` | `true` | Tap the touchpad to click |
