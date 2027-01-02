@@ -145,6 +145,18 @@ impl Desktops {
             .collect()
     }
 
+    /// The desktops next to the current one whose edge the overview shows:
+    /// the one before and the one after, each only if it is among the
+    /// [`choices`](Self::choices). An unused one in between shows nothing.
+    pub fn neighbours(&self) -> (Option<Desktop>, Option<Desktop>) {
+        let choices = self.choices();
+        let offered = |desktop: Option<Desktop>| desktop.filter(|d| choices.contains(d));
+        (
+            offered(self.current.previous()),
+            offered(self.current.next()),
+        )
+    }
+
     /// Puts a newly mapped window at `place`, out of any focus history it
     /// got into before it was mapped. It joins its desktop's when it is
     /// promoted; a pinned one is at once the most recently used and the front
@@ -613,6 +625,35 @@ mod tests {
             desktops.open(id, Place::On(desktop(number)), &mut focus);
         }
         assert_eq!(choices(&desktops), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    }
+
+    #[test]
+    fn the_neighbours_are_the_adjacent_desktops_to_choose_from() {
+        // Desktops with a window each on `used`, while `current` is shown.
+        let neighbours = |used: &[u8], current: u8| {
+            let (mut desktops, mut focus) = (Desktops::default(), FocusHistory::default());
+            for &number in used {
+                let id = WindowId(u64::from(number));
+                desktops.open(id, Place::On(desktop(number)), &mut focus);
+            }
+            desktops.switch(desktop(current), Vec::new(), &mut focus);
+            let (previous, next) = desktops.neighbours();
+            (previous.map(Desktop::number), next.map(Desktop::number))
+        };
+        assert_eq!(neighbours(&[1, 2], 1), (None, Some(2)));
+        // 3 is the lowest-numbered empty one.
+        assert_eq!(neighbours(&[1, 2], 2), (Some(1), Some(3)));
+        assert_eq!(neighbours(&[1, 5], 5), (None, None));
+        assert_eq!(neighbours(&[8, 9], 9), (Some(8), None));
+    }
+
+    #[test]
+    fn a_pinned_window_does_not_make_a_neighbour() {
+        let (mut desktops, mut focus) = (Desktops::default(), FocusHistory::default());
+        desktops.open(WindowId(1), Place::Pinned, &mut focus);
+        assert_eq!(desktops.neighbours(), (None, Some(desktop(2))));
+        desktops.switch(desktop(3), ids(&[1]), &mut focus);
+        assert_eq!(desktops.neighbours(), (None, None));
     }
 
     #[test]

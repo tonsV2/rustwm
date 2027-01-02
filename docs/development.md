@@ -64,7 +64,7 @@ The log names the socket (`ready; run clients with WAYLAND_DISPLAY=wayland-2`). 
 | `rustwmctl test output remove <name>` | Unplugs a monitor, on or off |
 | `rustwmctl test state` | One line of JSON: `outputs`, `outputs_off` (the names of those a display tool turned off), `windows` (id, app id, title, minimized, desktop, pinned, layout, geometry, output, group, the name and image sizes of the icon it set for itself, and its `toplevel` identifier in ext-foreign-toplevel-list), `focus`, `desktop` (the current one), `history` (its windows, most recently used first), `keyboard_focus`, `overview` (with the desktops shown and the highlighted one while it is zoomed out to them), `switching`, `locked`, `screenshot` (the overlay's mode, selected area and pointer toggle while it is open), `share_picker` (its output, heading, choices, the selected and the highlighted one, and whether it has `settled`, that is been on screen for the half second before anything can be shared, while it is open), `shortcuts_inhibited` and `pointer` |
 
-Input requests answer `ok`. For example:
+Input requests answer `ok`. In `test state`, `edges` under `overview` has the neighbouring desktops shown at its sides, left first. For example:
 
 ```sh
 scripts/headless.sh 2>headless.log &
