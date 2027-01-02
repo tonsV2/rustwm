@@ -1004,7 +1004,17 @@ impl State {
             Backend::Winit(_) | Backend::Headless(_) => true,
             Backend::Udev(udev) => udev.is_active(),
         };
-        has_screen && self.space.outputs().any(|o| !self.is_powered_off(o))
+        has_screen && self.space.outputs().any(|o| self.shows_picture(o))
+    }
+
+    /// Whether `output` may still show a picture: it is on, or its monitor has
+    /// yet to turn off.
+    pub fn shows_picture(&self, output: &Output) -> bool {
+        let powered_off = self.is_powered_off(output);
+        match &self.backend {
+            Backend::Udev(udev) => udev.shows_picture(output, powered_off),
+            _ => !powered_off,
+        }
     }
 
     /// Finds the layer surface with `surface` as its main surface.

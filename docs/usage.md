@@ -8,6 +8,8 @@ The search field edits like any text field, with a blinking caret: Left and Righ
 
 The panel works as usual while the overview is open: its tooltips, such as the clock's calendar, and its menus, such as a tray icon's, show in front of the overview. An open menu takes the keys, so the arrow keys, Return and Escape work in it rather than in the overview; only the brightness and volume keys, `Ctrl+Alt+Backspace` and the virtual terminal keys still go to rustwm. A click outside the menu closes it and does nothing else, and a Super tap, other than a quick second one, closes the menu and the overview together.
 
+rustwm uses every connected monitor, side by side with a laptop's own panel on the left; the [configuration](configuration.md) can place them differently. New windows open on the monitor with the pointer, and the windows of one that is unplugged move to the first one left.
+
 With several monitors, the overview opens on the one with the pointer and lists the windows of all of them. The others keep showing their windows, and a click there closes the overview. The Alt+Tab switcher, the brightness and volume indicator and the Log Out, Restart and Power Off dialogs also show on that monitor only. The top left corner that opens the overview is the first monitor's, the leftmost one, which also has the panel.
 
 The windows stay where they are underneath; the overview is only a picture of them, drawn by the compositor from the same textures it shows the windows with, so nothing is copied and no other program is involved.

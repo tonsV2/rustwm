@@ -11,7 +11,8 @@
 scale = 1.25
 # One monitor's own scale, and where its top left corner is relative to the
 # others', in logical pixels (set both x and y). Monitors without a position
-# go in a row to the right.
+# go in a row to the right. `ls /sys/class/drm` lists the connector names, with
+# card0- or the like in front.
 # [output.monitor.DP-1]
 # scale = 1.5
 # x = 0
