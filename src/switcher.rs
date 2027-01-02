@@ -84,7 +84,7 @@ const TILE_HEIGHT: i32 = TILE_PADDING + THUMB_HEIGHT + NAME_HEIGHT;
 const MIN_THUMB_SCALE: f64 = 0.6;
 /// The sizes tried, from full size down to the smallest.
 const THUMB_SCALES: [f64; 5] = [1.0, 0.9, 0.8, 0.7, MIN_THUMB_SCALE];
-const TITLE_HEIGHT: i32 = 36;
+pub(crate) const TITLE_HEIGHT: i32 = 36;
 const ICON_SIZE: i32 = 48;
 /// How far the icon reaches past the thumbnail's lower right corner.
 const ICON_OVERHANG: i32 = 8;
@@ -196,23 +196,25 @@ impl Entry {
     }
 }
 
-/// What the switcher shows: the windows, the selected one and the one
-/// under the pointer.
+/// What the grid shows: the windows, the selected one and the one under the
+/// pointer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct View {
     pub entries: Vec<Entry>,
     /// The entry Alt+Tab and the arrow keys moved to, which releasing Alt
-    /// picks.
-    pub selected: usize,
+    /// picks; `None` when nothing is picked out yet.
+    pub selected: Option<usize>,
     /// The entry under the pointer, which a click picks.
     pub hovered: Option<usize>,
+    /// A line above the grid, in the room of [`Panel::with_top`].
+    pub heading: Option<String>,
 }
 
 impl View {
     /// The entry drawn highlighted, with its title under the row: the one
     /// under the pointer, or else the selected one.
-    fn highlighted(&self) -> usize {
-        self.hovered.unwrap_or(self.selected)
+    fn highlighted(&self) -> Option<usize> {
+        self.hovered.or(self.selected)
     }
 }
 
@@ -533,8 +535,7 @@ impl State {
         };
         let screen = (geometry.size.w, geometry.size.h);
         let panel = Panel::new(len, selected, screen, self.config.switcher.wrap);
-        let origin = geometry.loc + panel.origin();
-        panel.hit(pos - origin.to_f64())
+        panel.hit_on_screen(pos - geometry.loc.to_f64())
     }
 
     /// Ends a pointer grab before the switcher changes focus, closing the
@@ -609,8 +610,9 @@ impl State {
         }
         Some(View {
             entries,
-            selected,
+            selected: Some(selected),
             hovered,
+            heading: None,
         })
     }
 
@@ -623,12 +625,15 @@ impl State {
         let Some(view) = self.switcher_view() else {
             return Vec::new();
         };
+        let Some((windows, selected)) = self.focus.switch_position() else {
+            return Vec::new();
+        };
         let Some(geometry) = self.space.output_geometry(output) else {
             return Vec::new();
         };
         let panel = Panel::new(
-            view.entries.len(),
-            view.selected,
+            windows,
+            selected,
             (geometry.size.w, geometry.size.h),
             self.config.switcher.wrap,
         );
@@ -889,6 +894,8 @@ pub(crate) struct Panel {
     /// The room for the arrow at each end, between the padding and the
     /// tiles: none when every window is shown.
     edge_width: i32,
+    /// The room for a heading between the padding and the tiles.
+    top: i32,
     /// The logical size of the screen the panel is centred on.
     screen: (i32, i32),
 }
@@ -898,8 +905,19 @@ impl Panel {
     /// `wrap` (`switcher.wrap` in the config), or else in one row of
     /// full-size thumbnails that scrolls.
     fn new(windows: usize, selected: usize, screen: (i32, i32), wrap: bool) -> Self {
+        Self::with_top(windows, selected, screen, wrap, 0)
+    }
+
+    /// As [`Panel::new`], with `top` logical pixels free above the tiles.
+    pub(crate) fn with_top(
+        windows: usize,
+        selected: usize,
+        screen: (i32, i32),
+        wrap: bool,
+        top: i32,
+    ) -> Self {
         let room_width = screen.0 - 2 * SCREEN_MARGIN - 2 * PADDING;
-        let room_height = screen.1 - 2 * SCREEN_MARGIN - 2 * PADDING - TITLE_HEIGHT;
+        let room_height = screen.1 - 2 * SCREEN_MARGIN - 2 * PADDING - TITLE_HEIGHT - top;
         let max_rows = if wrap { usize::MAX } else { 1 };
         // How many tiles of a thumbnail size fit across and down.
         let fits = |thumb: (i32, i32), room_width: i32| {
@@ -964,13 +982,14 @@ impl Panel {
         let rows = count.div_ceil(columns).max(1) as i32;
         Self {
             width: columns as i32 * tile_width + 2 * (PADDING + edge_width),
-            height: PADDING + rows * tile_height + TITLE_HEIGHT + PADDING,
+            height: PADDING + top + rows * tile_height + TITLE_HEIGHT + PADDING,
             first,
             count,
             windows,
             columns,
             thumb,
             edge_width,
+            top,
             screen,
         }
     }
@@ -984,14 +1003,14 @@ impl Panel {
     /// shown thumbnails.
     fn arrow_middle(&self) -> f32 {
         let tile_height = tile_size(self.thumb).1 as f32;
-        (PADDING + TILE_PADDING) as f32
+        (PADDING + self.top + TILE_PADDING) as f32
             + self.thumb.1 as f32 / 2.0
             + (self.rows() - 1) as f32 * tile_height / 2.0
     }
 
     /// Where the title goes from the top: under the grid.
     fn title_middle(&self) -> i32 {
-        PADDING + self.rows() as i32 * tile_size(self.thumb).1 + TITLE_HEIGHT / 2
+        PADDING + self.top + self.rows() as i32 * tile_size(self.thumb).1 + TITLE_HEIGHT / 2
     }
 
     /// How many windows are hidden beyond `side` of the row.
@@ -1035,7 +1054,7 @@ impl Panel {
         Rectangle::new(
             (
                 PADDING + self.edge_width + indent + column as i32 * tile_width,
-                PADDING + row as i32 * tile_height,
+                PADDING + self.top + row as i32 * tile_height,
             )
                 .into(),
             (tile_width, tile_height).into(),
@@ -1050,8 +1069,13 @@ impl Panel {
         ))
     }
 
+    /// What is at `pos`, relative to the screen's top left corner.
+    pub(crate) fn hit_on_screen(&self, pos: Point<f64, Logical>) -> Hit {
+        self.hit(pos - self.origin().to_f64())
+    }
+
     /// What is at `pos`, relative to the panel's top left corner.
-    pub(crate) fn hit(&self, pos: Point<f64, Logical>) -> Hit {
+    fn hit(&self, pos: Point<f64, Logical>) -> Hit {
         let inside = |r: Rectangle<i32, Logical>| r.to_f64().contains(pos);
         if !inside(Rectangle::from_size((self.width, self.height).into())) {
             return Hit::Outside;
@@ -1066,7 +1090,7 @@ impl Panel {
             .map_or(Hit::Panel, |(_, nearest)| Hit::More(nearest))
     }
 
-    fn thumb_box(&self, slot: usize) -> Rectangle<i32, Logical> {
+    pub(crate) fn thumb_box(&self, slot: usize) -> Rectangle<i32, Logical> {
         let tile = self.tile(slot);
         Rectangle::new(
             tile.loc + Point::from((TILE_PADDING, TILE_PADDING)),
@@ -1228,9 +1252,9 @@ fn draw(
     for slot in 0..panel.count {
         let entry = &view.entries[panel.first + slot];
         let index = panel.first + slot;
-        let fill = if index == view.highlighted() {
+        let fill = if Some(index) == view.highlighted() {
             Some(HIGHLIGHT)
-        } else if index == view.selected {
+        } else if Some(index) == view.selected {
             Some(SELECTION_MARK)
         } else {
             None
@@ -1342,7 +1366,23 @@ fn draw(
         );
     }
 
-    if let (Some(font), Some(entry)) = (font, view.entries.get(view.highlighted())) {
+    if let (Some(font), Some(heading)) = (font, &view.heading) {
+        let style = TextStyle {
+            size: TITLE_SIZE * s,
+            color: TEXT_COLOR,
+        };
+        below.centred_text(
+            font,
+            heading,
+            style,
+            width as f32 / 2.0,
+            width as f32 - 4.0 * PADDING as f32 * s,
+            (PADDING + panel.top / 2) as f32 * s,
+        );
+    }
+
+    if let (Some(font), Some(entry)) = (font, view.highlighted().and_then(|i| view.entries.get(i)))
+    {
         let style = TextStyle {
             size: TITLE_SIZE * s,
             color: TEXT_COLOR,
@@ -1716,8 +1756,9 @@ mod tests {
                     title: format!("Window {i}"),
                 })
                 .collect(),
-            selected,
+            selected: Some(selected),
             hovered: None,
+            heading: None,
         }
     }
 
@@ -1788,6 +1829,43 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn room_for_a_heading_moves_the_grid_down() {
+        let plain = Panel::new(9, 0, (1920, 1080), true);
+        let panel = Panel::with_top(9, 0, (1920, 1080), true, TITLE_HEIGHT);
+        assert_eq!(panel.height, plain.height + TITLE_HEIGHT);
+        assert_eq!(panel.title_middle(), plain.title_middle() + TITLE_HEIGHT);
+        let arrow_middle = plain.arrow_middle() + TITLE_HEIGHT as f32;
+        assert_eq!(panel.arrow_middle(), arrow_middle);
+        for slot in 0..9 {
+            let tile = panel.tile(slot);
+            let below = Point::from((0, TITLE_HEIGHT));
+            assert_eq!(tile.loc, plain.tile(slot).loc + below);
+            let middle = tile.loc + Point::from((TILE_WIDTH / 2, TILE_HEIGHT / 2));
+            assert_eq!(panel.hit(middle.to_f64()), Hit::Entry(slot));
+        }
+        for windows in 1..60 {
+            let panel = Panel::with_top(windows, 0, (1280, 720), true, TITLE_HEIGHT);
+            assert!(panel.height <= 720 - 2 * SCREEN_MARGIN, "{windows}");
+        }
+    }
+
+    #[test]
+    fn a_heading_is_drawn_above_the_tiles() {
+        let Some(font) = load_font() else { return };
+        let panel = Panel::with_top(2, 0, (1920, 1080), true, TITLE_HEIGHT);
+        let strip = |heading: Option<&str>| {
+            let view = View {
+                heading: heading.map(str::to_string),
+                ..view(2, 0)
+            };
+            let (below, _) = draw(Some(&font), &view, &panel, &[], &[], 1.0);
+            let rows = (PADDING + TITLE_HEIGHT) * below.width * 4;
+            below.pixels[..rows as usize].to_vec()
+        };
+        assert_ne!(strip(Some("Share a window")), strip(None));
     }
 
     #[test]
