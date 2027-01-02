@@ -26,6 +26,9 @@ use crate::state::{Backend, State};
 pub struct OutputPowerState {
     controls: Vec<(ZwlrOutputPowerV1, Output)>,
     off: Vec<Output>,
+    /// Whether an output was turned off, and since then there was no input
+    /// and no client turned the last one on again.
+    asleep: bool,
 }
 
 impl OutputPowerState {
@@ -51,8 +54,12 @@ impl State {
             // The monitor takes a moment to light up; see
             // `EndSession::screen_woke`.
             self.end_session.screen_woke(std::time::Instant::now());
+            if !self.any_output_off() {
+                self.screens_woken();
+            }
         } else {
             self.output_power.off.push(output.clone());
+            self.output_power.asleep = true;
             // Nobody can see or answer the dialog on a dark screen, and
             // nothing of it may be clicked until it is drawn again.
             self.end_session_interrupted(crate::end_session::Interruption::ScreenOff);
@@ -80,10 +87,26 @@ impl State {
         !self.output_power.off.is_empty()
     }
 
+    /// Also when the outputs that are off were disconnected meanwhile.
+    pub fn screens_asleep(&self) -> bool {
+        self.output_power.asleep
+    }
+
     /// Turns every output that is off back on, on user input.
     pub fn power_on_outputs(&mut self) {
         for output in self.output_power.off.clone() {
             self.set_output_power(&output, true);
+        }
+        self.screens_woken();
+    }
+
+    /// Begins the wait for monitors that were disconnected while the screens
+    /// were off.
+    fn screens_woken(&mut self) {
+        if std::mem::take(&mut self.output_power.asleep) {
+            for id in self.reconnects.untimed() {
+                self.start_reconnect_wait(id);
+            }
         }
     }
 

@@ -140,6 +140,7 @@ struct Screen {
     output: Output,
     global: GlobalId,
     connector: connector::Handle,
+    identity: Identity,
     drm_output: GbmOutput,
     refresh: Duration,
     frames: FrameLoop,
@@ -438,12 +439,23 @@ pub fn scan_connectors(state: &mut State) {
 
     state.keep_overrides_of(&names);
     for connector in changes.gone {
+        if let Some((output, identity)) = screen_on(state, connector) {
+            state.output_unplugged(&output, identity);
+        }
         remove_screen(state, connector);
     }
     light_up(state, &new);
     for name in state.release_turned_off_outputs() {
         turn_on(state, &name);
     }
+}
+
+fn screen_on(state: &State, connector: connector::Handle) -> Option<(Output, Identity)> {
+    let Backend::Udev(udev) = &state.backend else {
+        return None;
+    };
+    let screen = udev.screens.iter().find(|s| s.connector == connector)?;
+    Some((screen.output.clone(), screen.identity.clone()))
 }
 
 fn light_up(state: &mut State, new: &[Monitor]) {
@@ -750,6 +762,7 @@ fn add_screen(state: &mut State, monitor: &ConnectedMonitor, crtc: crtc::Handle)
         output: output.clone(),
         global,
         connector: info.handle(),
+        identity: monitor.identity.clone(),
         drm_output,
         refresh: frame_time(mode),
         frames: FrameLoop::default(),
@@ -757,7 +770,7 @@ fn add_screen(state: &mut State, monitor: &ConnectedMonitor, crtc: crtc::Handle)
     });
     udev.load_cursors();
 
-    state.add_output(&output);
+    state.add_output(&output, &monitor.identity);
     if first && let Some(pointer) = state.seat.get_pointer() {
         let center = (
             mode.size.w as f64 / scale / 2.0,

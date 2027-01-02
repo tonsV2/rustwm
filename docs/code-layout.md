@@ -13,6 +13,7 @@
 | `src/output_config.rs` | Checks what display tools ask of the monitors and turns it into overrides of the config file (no GPU calls, unit tested) |
 | `src/output_layout.rs` | Applies the config file and those overrides to the monitors, on every backend |
 | `src/edid.rs` | The monitor's make, model and serial number from its EDID (unit tested) |
+| `src/reconnect.rs` | Which windows go back to a monitor that was disconnected for a moment, and recognising it (no Smithay, unit tested) |
 | `src/state.rs` | Compositor state and focus/layout plumbing |
 | `src/window.rs` | Managed window and its configure logic |
 | `src/input.rs` | Routes input events to bindings and clients |

@@ -134,7 +134,7 @@ pub fn turn_on(state: &mut State, name: &str) -> anyhow::Result<()> {
     )?;
     let output = created.output.clone();
     headless.outputs.push(created);
-    state.add_output(&output);
+    state.add_output(&output, &identity());
     state
         .loop_handle
         .insert_source(Timer::immediate(), move |_, _, state| {
@@ -162,6 +162,7 @@ pub fn remove_output(state: &mut State, name: &str) -> bool {
     let output = outputs.find(|output| output.name() == name).cloned();
     state.keep_overrides_of(&connected);
     if let Some(output) = output {
+        state.output_unplugged(&output, identity());
         turn_off(state, &output);
     }
     for name in state.release_turned_off_outputs() {

@@ -9,6 +9,9 @@
 # density. Fractional values such as 1.25 or 1.5 stay sharp in apps that
 # support fractional scaling (GTK 4, Qt 6, Firefox, Ghostty, ...).
 scale = 1.25
+# How long after a monitor is disconnected its windows still go back to it when
+# it returns, in milliseconds. 0: they stay on the monitor they moved to.
+# reconnect_wait_ms = 10000
 # One monitor's own scale, and where its top left corner is relative to the
 # others', in logical pixels (set both x and y). Monitors without a position
 # go in a row to the right. `ls /sys/class/drm` lists the connector names, with
