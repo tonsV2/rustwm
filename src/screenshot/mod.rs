@@ -10,6 +10,7 @@
 mod clipboard;
 mod draw;
 mod file;
+mod glide;
 mod machine;
 mod overlay;
 

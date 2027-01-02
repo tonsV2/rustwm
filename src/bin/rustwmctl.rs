@@ -9,31 +9,22 @@
 use std::{
     env,
     io::{Read, Write},
-    os::unix::net::UnixStream,
     time::Duration,
 };
 
-use anyhow::{Context, anyhow, bail};
+use anyhow::{Context, bail};
 use rustwm::ipc;
 
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
     let request = args.join(" ");
-    if let Err(err) = ipc::Request::parse(&request) {
-        bail!("{err}\n{}", ipc::USAGE);
+    match ipc::Request::parse(&request) {
+        Ok(ipc::Request::SharePick(_)) => bail!("use rustwm-share-chooser"),
+        Ok(_) => {}
+        Err(err) => bail!("{err}\n{}", ipc::USAGE),
     }
-    let display = env::var("WAYLAND_DISPLAY")
-        .context("WAYLAND_DISPLAY is not set; run this inside rustwm")?;
-    let runtime_dir = env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is not set")?;
-    let path = ipc::socket_path(&runtime_dir, &display)
-        .ok_or_else(|| anyhow!("WAYLAND_DISPLAY {display:?} names no socket"))?;
 
-    let mut stream = UnixStream::connect(&path).with_context(|| {
-        format!(
-            "failed to connect to {}; is rustwm running?",
-            path.display()
-        )
-    })?;
+    let mut stream = ipc::connect()?;
     let timeout = Some(Duration::from_secs(2));
     stream.set_read_timeout(timeout)?;
     stream.set_write_timeout(timeout)?;

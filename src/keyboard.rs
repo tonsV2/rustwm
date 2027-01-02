@@ -158,8 +158,27 @@ pub enum Action {
     },
     /// Save what the screenshot overlay has selected (Return, Space).
     ScreenshotConfirm,
+    /// Move the selected area in the screenshot overlay one step (the
+    /// press of an arrow key), a bigger one with Shift.
+    ScreenshotMove {
+        direction: Direction,
+        far: bool,
+    },
     /// Close the screenshot overlay without a picture (Escape).
     ScreenshotCancel,
+    /// Highlight the share picker's next choice, or the previous one (Tab,
+    /// Right and Left).
+    SharePickMove {
+        forward: bool,
+    },
+    /// Move the share picker's highlight a row down or up.
+    SharePickRow {
+        down: bool,
+    },
+    /// Share the highlighted choice (Return).
+    SharePickConfirm,
+    /// Close the share picker and share nothing (Escape).
+    SharePickCancel,
     /// Start an application with a Super shortcut.
     Spawn(App),
     /// Ask the focused window to close (Super+q).
@@ -175,6 +194,11 @@ pub enum Action {
     /// Move the focused window to another desktop (Super+Shift+1 to
     /// Super+Shift+9).
     MoveToDesktop(Desktop),
+    /// Move the focused window to the output on its right, or left
+    /// (Super+Shift+Right and Super+Shift+Left).
+    MoveToOutput {
+        right: bool,
+    },
     /// Pin the focused window to every desktop, or unpin it (Super+p).
     TogglePin,
     /// Group the snapped windows on screen (Super+g).
@@ -231,7 +255,9 @@ pub enum Edit {
 impl Action {
     /// Whether holding the key repeats the action at the key repeat rate.
     /// Toggles do not repeat, or a held key would flip back and forth, and
-    /// neither does a screenshot or anything that closes the overview.
+    /// neither does a screenshot or anything that closes the overview. A
+    /// held arrow in the screenshot overlay glides the area instead
+    /// (`screenshot/glide.rs`).
     pub fn repeats(self) -> bool {
         match self {
             Action::Run(command) => command.repeats(),
@@ -323,6 +349,10 @@ pub struct Bindings {
     /// before each key. As with the dialog, no key reaches a window and only
     /// the keys in [`screenshot_action`] work.
     pub screenshot: bool,
+    /// Whether the share picker takes the keys. The caller sets this before
+    /// each key. As with the dialog, no key reaches a window and only the
+    /// keys in [`share_action`] work.
+    pub share: bool,
     /// Whether the focused window inhibits rustwm's shortcuts, as a virtual
     /// machine does. The caller sets this before each key. While set, every
     /// key reaches the window except the ones in [`inhibited_action`].
@@ -377,6 +407,11 @@ impl Bindings {
             self.super_tap = false;
             self.suppressed.insert(keycode);
             return Outcome::intercept(screenshot_action(key, mods));
+        }
+        if self.share {
+            self.super_tap = false;
+            self.suppressed.insert(keycode);
+            return Outcome::intercept(share_action(key, mods));
         }
         if self.inhibited {
             // Super goes to the window, so its release must not open the
@@ -466,6 +501,8 @@ impl Bindings {
                     first_in_hold,
                 })
             }
+            Key::Arrow(Direction::Left) => Some(Action::MoveToOutput { right: false }),
+            Key::Arrow(Direction::Right) => Some(Action::MoveToOutput { right: true }),
             Key::Char('g') if mods.shift => Some(Action::Ungroup),
             Key::Digit(n) if mods.shift => Desktop::from_number(n).map(Action::MoveToDesktop),
             Key::Char('s') if mods.shift => Some(Action::ScreenshotOverlay { area: true }),
@@ -641,7 +678,8 @@ fn dialog_action(key: Key, mods: Mods) -> Option<Action> {
 }
 
 /// What a key does while the screenshot overlay takes the keys: Return and
-/// Space save the selection and Escape cancels. As everywhere,
+/// Space save the selection, the arrow keys move the area and Escape
+/// cancels. As everywhere,
 /// `Ctrl+Alt+Backspace` quits at once, and the virtual terminal, brightness
 /// and volume keys work. Everything else does nothing.
 fn screenshot_action(key: Key, mods: Mods) -> Option<Action> {
@@ -651,7 +689,34 @@ fn screenshot_action(key: Key, mods: Mods) -> Option<Action> {
         Key::Command(command) => Some(Action::Run(command)),
         _ if mods.ctrl || mods.alt || mods.logo => None,
         Key::Return | Key::Space => Some(Action::ScreenshotConfirm),
+        Key::Arrow(direction) => Some(Action::ScreenshotMove {
+            direction,
+            far: mods.shift,
+        }),
         Key::Escape => Some(Action::ScreenshotCancel),
+        _ => None,
+    }
+}
+
+/// What a key does while the share picker takes the keys: Tab and the arrow
+/// keys move the highlight, Return shares it and Escape declines. As
+/// everywhere, `Ctrl+Alt+Backspace` quits at once, and the virtual terminal,
+/// brightness and volume keys work. Everything else does nothing, Space too:
+/// it is typed too often to be on its way to the app when the picker opens.
+fn share_action(key: Key, mods: Mods) -> Option<Action> {
+    let forward = |forward: bool| Some(Action::SharePickMove { forward });
+    match key {
+        Key::Backspace if mods.ctrl && mods.alt => Some(Action::Quit),
+        Key::SwitchVt(vt) => Some(Action::SwitchVt(vt)),
+        Key::Command(command) => Some(Action::Run(command)),
+        _ if mods.ctrl || mods.alt || mods.logo => None,
+        Key::Return => Some(Action::SharePickConfirm),
+        Key::Escape => Some(Action::SharePickCancel),
+        Key::Tab => forward(!mods.shift),
+        Key::Arrow(Direction::Right) => forward(true),
+        Key::Arrow(Direction::Left) => forward(false),
+        Key::Arrow(Direction::Down) => Some(Action::SharePickRow { down: true }),
+        Key::Arrow(Direction::Up) => Some(Action::SharePickRow { down: false }),
         _ => None,
     }
 }
@@ -709,6 +774,7 @@ mod tests {
     const LEFT: u32 = 113;
     const RIGHT: u32 = 114;
     const UP: u32 = 111;
+    const DOWN: u32 = 116;
     const A: u32 = 38;
     const L: u32 = 46;
     const F: u32 = 41;
@@ -893,6 +959,12 @@ mod tests {
                 Key::Digit(3),
                 shift_logo,
                 Action::MoveToDesktop(desktop(3)),
+            ),
+            (
+                LEFT,
+                Key::Arrow(Direction::Left),
+                shift_logo,
+                Action::MoveToOutput { right: false },
             ),
             (
                 LEFT,
@@ -1618,7 +1690,11 @@ mod tests {
             screenshot: true,
             ..on_desktop(4)
         };
-        for mut b in [locked, inhibited, menu, dialog, screenshot] {
+        let share = Bindings {
+            share: true,
+            ..on_desktop(4)
+        };
+        for mut b in [locked, inhibited, menu, dialog, screenshot, share] {
             let digit = b.key(THREE, Key::Digit(3), true, logo());
             assert_eq!(digit.action, None);
             for (keycode, key) in [(LEFT, LEFT_KEY), (RIGHT, RIGHT_KEY)] {
@@ -2075,6 +2151,31 @@ mod tests {
     }
 
     #[test]
+    fn the_arrow_keys_move_the_screenshot_area() {
+        let mut b = screenshot();
+        for (mods, far) in [(none(), false), (shift(), true)] {
+            let action = Action::ScreenshotMove {
+                direction: Direction::Left,
+                far,
+            };
+            assert_eq!(
+                b.key(LEFT, Key::Arrow(Direction::Left), true, mods),
+                Outcome::intercept(Some(action))
+            );
+            // Holding the key glides the area; it is not repeated.
+            assert!(!action.repeats());
+            b.key(LEFT, Key::Arrow(Direction::Left), false, mods);
+        }
+        for mods in [ctrl(), alt(), logo()] {
+            assert_eq!(
+                b.key(LEFT, Key::Arrow(Direction::Left), true, mods),
+                Outcome::intercept(None)
+            );
+            b.key(LEFT, Key::Arrow(Direction::Left), false, mods);
+        }
+    }
+
+    #[test]
     fn super_tap_in_the_screenshot_overlay_does_not_open_the_overview() {
         let mut b = screenshot();
         b.key(SUPER, Key::Super, true, logo());
@@ -2097,6 +2198,97 @@ mod tests {
         let mut b = Bindings {
             dialog: true,
             ..screenshot()
+        };
+        assert_eq!(
+            b.key(RETURN, Key::Return, true, none()).action,
+            Some(Action::DialogPress)
+        );
+    }
+
+    fn share() -> Bindings {
+        Bindings {
+            share: true,
+            ..Bindings::default()
+        }
+    }
+
+    #[test]
+    fn the_share_picker_takes_every_key() {
+        let mut b = Bindings {
+            inhibited: true,
+            ..share()
+        };
+        let forward = |forward| Some(Action::SharePickMove { forward });
+        let row = |down| Some(Action::SharePickRow { down });
+        let cases = [
+            (RETURN, Key::Return, none(), Some(Action::SharePickConfirm)),
+            (SPACE, Key::Space, none(), None),
+            (ESCAPE, Key::Escape, none(), Some(Action::SharePickCancel)),
+            (TAB, Key::Tab, none(), forward(true)),
+            (TAB, Key::Tab, shift(), forward(false)),
+            (RIGHT, RIGHT_KEY, none(), forward(true)),
+            (LEFT, LEFT_KEY, none(), forward(false)),
+            (DOWN, Key::Arrow(Direction::Down), none(), row(true)),
+            (UP, Key::Arrow(Direction::Up), none(), row(false)),
+            (A, Key::Char('a'), none(), None),
+            (RETURN, Key::Return, logo(), None),
+            (ESCAPE, Key::Escape, logo(), None),
+            (Q, Key::Char('q'), logo(), None),
+            (L, Key::Char('l'), logo(), None),
+            (TAB, Key::Tab, alt(), None),
+            (PRINT, Key::Print, none(), None),
+            (BACKSPACE, Key::Backspace, ctrl_alt(), Some(Action::Quit)),
+            (F2, Key::SwitchVt(2), ctrl_alt(), Some(Action::SwitchVt(2))),
+            (
+                VOLUME_UP,
+                Key::Command(Command::VolumeUp),
+                none(),
+                Some(Action::Run(Command::VolumeUp)),
+            ),
+        ];
+        for (keycode, key, mods, action) in cases {
+            assert_eq!(
+                b.key(keycode, key, true, mods),
+                Outcome::intercept(action),
+                "{key:?} {mods:?}"
+            );
+            assert_eq!(b.key(keycode, key, false, mods), Outcome::intercept(None));
+        }
+    }
+
+    #[test]
+    fn super_tap_in_the_share_picker_does_not_open_the_overview() {
+        let mut b = share();
+        b.key(SUPER, Key::Super, true, logo());
+        assert_eq!(
+            b.key(SUPER, Key::Super, false, none()),
+            Outcome::intercept(None)
+        );
+    }
+
+    #[test]
+    fn super_held_while_the_share_picker_opens_and_is_used_is_no_tap() {
+        let mut b = Bindings::default();
+        b.key(SUPER, Key::Super, true, logo());
+        b.share = true;
+        b.key(A, Key::Char('a'), true, logo());
+        b.share = false;
+        assert_eq!(b.key(SUPER, Key::Super, false, none()).action, None);
+    }
+
+    #[test]
+    fn the_lock_and_the_dialog_come_before_the_share_picker() {
+        let mut b = Bindings {
+            locked: true,
+            ..share()
+        };
+        assert_eq!(
+            b.key(RETURN, Key::Return, true, none()),
+            Outcome::forward(None)
+        );
+        let mut b = Bindings {
+            dialog: true,
+            ..share()
         };
         assert_eq!(
             b.key(RETURN, Key::Return, true, none()).action,

@@ -15,7 +15,7 @@ use crate::{
     config::{self, Config},
     config_edit,
     handlers::set_preferred_scale,
-    keymap,
+    keymap, output_config,
     state::{State, xkb_config},
     udev,
 };
@@ -103,8 +103,18 @@ impl State {
             self.reconfigure_keyboard();
         }
         if old.output != self.config.output {
-            udev::rescale_output(self);
-            self.arrange_outputs();
+            let heads = self.output_heads();
+            let connected: Vec<String> = heads.into_iter().map(|head| head.name).collect();
+            output_config::follow_config(
+                &mut self.output_overrides,
+                &connected,
+                &old.output,
+                &self.config.output,
+            );
+            self.apply_output_layout(&[]);
+            if self.config.output.reconnect_wait_ms == 0 {
+                self.reconnects.clear();
+            }
         }
         if old.panel.command != self.config.panel.command
             || old.panel.position != self.config.panel.position
@@ -164,6 +174,8 @@ impl State {
         }
         layer_map_for_output(output).arrange();
         self.relayout_output(output);
+        // A smaller mode or a rotation could leave them outside the output.
+        self.centre_floating(output);
     }
 }
 
