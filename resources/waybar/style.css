@@ -10,6 +10,33 @@ window#waybar {
     color: #f2f2f2;
 }
 
+#workspaces {
+    padding: 0 4px;
+}
+
+/* Without the theme's button look. */
+#workspaces button {
+    min-width: 24px;
+    margin: 4px 2px;
+    padding: 0;
+    border: none;
+    border-radius: 6px;
+    background: none;
+    box-shadow: none;
+    text-shadow: none;
+    color: rgba(242, 242, 242, 0.5);
+}
+
+#workspaces button:hover {
+    background: rgba(255, 255, 255, 0.14);
+}
+
+/* The current desktop. */
+#workspaces button.active {
+    background: #f2f2f2;
+    color: #1e1e1e;
+}
+
 #clock,
 #tray,
 #custom-night-light,

@@ -6,9 +6,14 @@
     "exclusive": @EXCLUSIVE@,
     "height": 32,
     "spacing": 4,
-    "modules-left": ["clock"],
+    "modules-left": ["ext/workspaces", "clock"],
     "modules-center": [],
     "modules-right": ["tray", "custom/night-light", "pulseaudio", "backlight", "network", "battery"],
+    // The desktops with windows, the current one and an empty one; a click shows that desktop. Scrolling would switch once per scroll event, so many times for one swipe on a touchpad.
+    "ext/workspaces": {
+        "on-click": "activate",
+        "disable-scroll": true
+    },
     "clock": {
         "format": "{:%a %d %b  %H:%M}",
         "tooltip-format": "<tt>{calendar}</tt>"

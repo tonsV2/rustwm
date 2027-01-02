@@ -99,6 +99,8 @@ Switching desktop closes the overview, cancels an Alt+Tab in progress, and close
 
 `Super+p` pins the focused window, or in the overview the highlighted one, to every desktop, and `Super+p` again unpins it, which leaves it on the desktop shown. Its dialogs are pinned with it, also ones that open later, and a window in a group takes its whole group along. On the other desktops a newly pinned window is the most recently used one and in front; after that each desktop keeps its own order, so it can be behind the browser on one and in front on another. It is not kept on top. A pinned window that has the focus keeps it when you switch desktop; otherwise the focus goes to the window used last there, as usual. Its layout and full screen are the same everywhere, and so is minimizing: `Super+h` takes it off every desktop, and picking it on any of them brings it back on all. `Super+Shift+1`…`9` unpins the window and moves it to that desktop only. `Super+g` groups only windows that are pinned like the focused one, so a group is never half pinned. The pin lasts as long as the window and is not remembered across restarts.
 
+The panel lists the desktops at its left end: the ones with windows of their own (pinned windows do not count), the one shown, highlighted, and the first empty other one. A click on a number shows that desktop and closes the overview, as its `Super` shortcut does.
+
 ## Minimizing windows
 
 `Super+h`, or an app's own minimize button, takes a window off the screen; the focus goes to the most recently used window still shown, or to none. The window stays in the overview and in Alt+Tab, after the shown ones, and picking it there brings it back in the same layout, raised and focused. So do `Super+Tab` in its group, the app asking to be brought forward (a click on its notification, or starting a single-instance app again) and the app asking for full screen. With every window minimized, a quick Alt+Tab brings back the first one in the list.
@@ -122,6 +124,17 @@ A bar with a taskbar, such as Waybar's `wlr/taskbar` module, can list the open w
 ```
 
 Focusing a window from a taskbar brings it back if it was minimized and closes the overview. A window is marked maximized when it fills the space beside the panel; un-maximizing does nothing, since windows have no floating size to go back to. Taskbars can do nothing while the screen is locked or the Log Out, Restart or Power Off dialog is open, and Flatpak apps cannot use the protocol at all.
+
+The desktops in the panel come from Waybar's `ext/workspaces` module (Waybar 0.14.0 or later). A copy of the Waybar config made before rustwm had it needs `"ext/workspaces"` in a module list and these settings, and the `#workspaces` rules from `resources/waybar/style.css` in its `style.css`:
+
+```jsonc
+"ext/workspaces": {
+    "on-click": "activate",
+    "disable-scroll": true
+}
+```
+
+Without `on-click` a click does nothing. Without `disable-scroll` scrolling over the numbers goes through the listed desktops, one per scroll event, so a swipe on a touchpad skips several. Other bars and scripts can list the desktops and switch between them through the same protocol, `ext-workspace-v1`, with the same limits as taskbars, and not while the screenshot overlay is open either.
 
 ## Dialogs
 
@@ -215,7 +228,7 @@ Any app connected to rustwm can do this, except Flatpak apps (see below).
 
 Every screenshot is at the monitor's full resolution. It is saved as `Screenshot From <date> <time>.png` in `Screenshots` in your pictures directory, or in `screenshot.directory` from the [configuration](configuration.md), and copied to the clipboard as an image, where it stays until you copy something else. A notification shows the picture; clicking it within ten minutes opens the file. A screenshot that cannot be taken, such as `Alt+Print` on a minimized window highlighted in the overview, says why in a notification.
 
-rustwm also lets outside tools read the screen through the wlr-screencopy and ext-image-copy-capture protocols, and a single window through ext-image-copy-capture, with the windows listed through ext-foreign-toplevel-list. Any app connected to rustwm can use these protocols, as on other wlroots-style desktops: it can read window titles, and capture a window's contents even while other windows cover it. Flatpak apps cannot: Flatpak (1.15.6 and later) connects them through a socket of its own (`security-context`), and rustwm hides screen capture, the window lists and window control, the screen lock, monitor power and configuration, idle notification, layer-shell, virtual keyboards and pointers, and clipboard access without a window (data control) from every app that comes in that way. They share the screen through the desktop portal, which asks first. A Flatpak app allowed X11 (`--socket=x11`) runs through xwayland-satellite instead, where, as on any X server, it can watch the other X11 apps, though not the Wayland ones.
+rustwm also lets outside tools read the screen through the wlr-screencopy and ext-image-copy-capture protocols, and a single window through ext-image-copy-capture, with the windows listed through ext-foreign-toplevel-list. Any app connected to rustwm can use these protocols, as on other wlroots-style desktops: it can read window titles, and capture a window's contents even while other windows cover it. Flatpak apps cannot: Flatpak (1.15.6 and later) connects them through a socket of its own (`security-context`), and rustwm hides screen capture, the window lists and window control, the list of desktops and switching between them, the screen lock, monitor power and configuration, idle notification, layer-shell, virtual keyboards and pointers, and clipboard access without a window (data control) from every app that comes in that way. They share the screen through the desktop portal, which asks first. A Flatpak app allowed X11 (`--socket=x11`) runs through xwayland-satellite instead, where, as on any X server, it can watch the other X11 apps, though not the Wayland ones.
 
 [grim](https://gitlab.freedesktop.org/emersion/grim) takes screenshots this way, with [slurp](https://github.com/emersion/slurp) to select an area:
 
