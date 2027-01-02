@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=rustwm Settings
+Comment=Display, mouse, keyboard, panel and night light
+Exec=rustwm-settings
+Icon=preferences-system
+Type=Application
+Categories=Settings;
+Keywords=settings;preferences;display;scale;monitor;mouse;touchpad;pointer;keyboard;layout;panel;night light;
+OnlyShowIn=rustwm;
+StartupWMClass=rustwm.settings

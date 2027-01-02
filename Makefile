@@ -14,6 +14,7 @@
 PREFIX ?= /usr/local
 BINDIR = $(PREFIX)/bin
 WAYBARDIR = $(PREFIX)/share/rustwm/waybar
+APPDIR = $(PREFIX)/share/applications
 SESSIONDIR ?= /usr/share/wayland-sessions
 PORTALDIR ?= /usr/share/xdg-desktop-portal
 WLRPORTALDIR ?= /etc/xdg/xdg-desktop-portal-wlr
@@ -21,7 +22,7 @@ WLRPORTALDIR ?= /etc/xdg/xdg-desktop-portal-wlr
 BINARY = target/release/rustwm
 # Talks to the running rustwm, for the panel's night light module.
 CTL = target/release/rustwmctl
-SCRIPTS = rustwm-session rustwm-bus-relay rustwm-volume rustwm-terminal rustwm-panel rustwm-notifications rustwm-battery rustwm-share-chooser
+SCRIPTS = rustwm-session rustwm-bus-relay rustwm-volume rustwm-terminal rustwm-panel rustwm-notifications rustwm-battery rustwm-share-chooser rustwm-settings
 WAYBAR = config.jsonc style.css
 MAKODIR = $(PREFIX)/share/rustwm/mako
 DBUSDIR = $(PREFIX)/share/rustwm/dbus
@@ -41,6 +42,7 @@ install:
 	install -D -m 644 -t $(DESTDIR)$(DBUSDIR) resources/dbus/session.conf
 	install -D -m 644 -t $(DESTDIR)$(DBUSDIR)/services $(wildcard resources/dbus/services/*.service)
 	rm -f $(DESTDIR)$(BINDIR)/rustwm-secrets-relay  # replaced by rustwm-bus-relay
+	install -D -m 644 -t $(DESTDIR)$(APPDIR) resources/rustwm-settings.desktop
 	install -d $(DESTDIR)$(SESSIONDIR)
 	sed 's|^Exec=.*|Exec=$(BINDIR)/rustwm-session|' resources/rustwm.desktop >$(DESTDIR)$(SESSIONDIR)/rustwm.desktop
 	chmod 644 $(DESTDIR)$(SESSIONDIR)/rustwm.desktop
@@ -52,6 +54,7 @@ install:
 uninstall:
 	rm -f $(DESTDIR)$(BINDIR)/rustwm $(DESTDIR)$(BINDIR)/rustwmctl $(addprefix $(DESTDIR)$(BINDIR)/,$(SCRIPTS)) $(DESTDIR)$(BINDIR)/rustwm-secrets-relay
 	rm -rf $(DESTDIR)$(PREFIX)/share/rustwm
+	rm -f $(DESTDIR)$(APPDIR)/rustwm-settings.desktop
 	rm -f $(DESTDIR)$(SESSIONDIR)/rustwm.desktop
 	rm -f $(DESTDIR)$(PORTALDIR)/rustwm-portals.conf
 	rm -f $(DESTDIR)$(WLRPORTALDIR)/rustwm
