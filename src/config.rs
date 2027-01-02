@@ -279,17 +279,24 @@ pub struct ScreenshotConfig {
     pub directory: Option<String>,
 }
 
-/// The on-screen indicator shown after a brightness or volume key.
+/// The on-screen indicators: the level after a brightness or volume key, and
+/// the desktops after a switch.
 #[derive(Debug, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct OsdConfig {
-    /// Off for people who run their own indicator, such as swayosd or wob.
+    /// The level only. Off for people who run their own indicator, such as
+    /// swayosd or wob.
     pub enabled: bool,
+    /// The desktops, whatever `enabled` says: no other indicator knows them.
+    pub desktops: bool,
 }
 
 impl Default for OsdConfig {
     fn default() -> Self {
-        Self { enabled: true }
+        Self {
+            enabled: true,
+            desktops: true,
+        }
     }
 }
 
@@ -729,8 +736,13 @@ mod tests {
     #[test]
     fn osd_can_be_turned_off() {
         assert!(Config::default().osd.enabled);
+        assert!(Config::default().osd.desktops);
         let config = Config::parse("[osd]\nenabled = false\n").unwrap();
         assert!(!config.osd.enabled);
+        assert!(config.osd.desktops);
+        let config = Config::parse("[osd]\ndesktops = false\n").unwrap();
+        assert!(config.osd.enabled);
+        assert!(!config.osd.desktops);
     }
 
     #[test]

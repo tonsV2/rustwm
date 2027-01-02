@@ -39,6 +39,7 @@ use tracing::{debug, info, warn};
 use crate::{
     headless,
     night_light::{Status, until_text},
+    osd::IndicatorState,
     overview::OverviewState,
     screenshot::OverlayState,
     share_picker::SharePickerState,
@@ -255,6 +256,7 @@ impl State {
             locked: self.is_locked(),
             screenshot: self.screenshot_overlay_state(),
             share_picker: self.share_picker_state(),
+            indicator: self.osd.state(),
             shortcuts_inhibited: self.can_inhibit_shortcuts() && self.shortcuts_inhibited(),
             pointer: [pointer.x, pointer.y],
         }
@@ -328,6 +330,8 @@ struct TestState {
     screenshot: Option<OverlayState>,
     /// The share picker while it is open.
     share_picker: Option<SharePickerState>,
+    /// The level or desktop indicator while it shows.
+    indicator: Option<IndicatorState>,
     /// Whether rustwm's shortcuts reach the focused window instead.
     shortcuts_inhibited: bool,
     pointer: [f64; 2],

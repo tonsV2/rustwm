@@ -430,6 +430,7 @@ impl State {
                 }
             }
             Action::SwitchDesktop(desktop) => self.switch_desktop(desktop),
+            Action::ShowDesktopIndicator => self.show_desktop_indicator(),
             Action::MoveToDesktop(desktop) => {
                 if let Some(id) = self.shortcut_window() {
                     self.move_to_desktop(id, desktop);

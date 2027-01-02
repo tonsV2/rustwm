@@ -224,6 +224,7 @@ impl State {
         self.focus.cancel_switch();
         self.switcher.hide();
         self.close_overview();
+        self.hide_indicator();
         self.sync_focus();
         let frames = match self.freeze_outputs() {
             Ok(frames) => frames,
