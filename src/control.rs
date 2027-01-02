@@ -1,5 +1,6 @@
 //! A small control socket, so the panel can show and toggle the night light
 //! with `rustwmctl night-light status` and `rustwmctl night-light toggle`,
+//! `rustwm-share-chooser` can ask what to share (see `crate::share_picker`),
 //! and tests can drive a headless rustwm with `rustwmctl test ...`.
 //!
 //! Where the socket is and what goes over it is in [`rustwm::ipc`], shared
@@ -31,6 +32,7 @@ use smithay::{
         generic::Generic,
         timer::{TimeoutAction, Timer},
     },
+    utils::Transform,
 };
 use tracing::{debug, info, warn};
 
@@ -39,6 +41,7 @@ use crate::{
     night_light::{Status, until_text},
     overview::OverviewState,
     screenshot::OverlayState,
+    share_picker::SharePickerState,
     state::{BackendKind, State},
     swipe::SwipeInput,
     window::WindowState,
@@ -79,6 +82,12 @@ impl Drop for Connection {
         let open = &self.connections.open;
         open.set(open.get() - 1);
     }
+}
+
+enum Answer {
+    Now(String),
+    /// The share picker kept the connection and answers over it.
+    Later,
 }
 
 /// The listening socket's file, removed when this is dropped.
@@ -143,23 +152,28 @@ impl State {
         Ok(socket)
     }
 
-    /// The reply to one request line.
-    fn control_reply(&mut self, line: &str) -> String {
+    /// Serves one request line that came over `stream`.
+    fn control_answer(&mut self, line: &str, stream: &UnixStream) -> Answer {
         let request = match Request::parse(line) {
             Ok(request) => request,
-            Err(err) => return format!("{ERROR_PREFIX}{err}; {USAGE}"),
+            Err(err) => return Answer::Now(format!("{ERROR_PREFIX}{err}; {USAGE}")),
         };
         if let Some(refusal) = refusal(&request, self.backend.kind()) {
-            return refusal;
+            return Answer::Now(refusal);
         }
-        match request {
+        let reply = match request {
             Request::NightLightToggle => {
                 self.toggle_night_light();
                 waybar_json(self.night_light_status())
             }
             Request::NightLightStatus => waybar_json(self.night_light_status()),
             Request::Test(request) => self.test_reply(request),
-        }
+            Request::SharePick(kinds) => match self.open_share_picker(kinds, stream) {
+                Ok(()) => return Answer::Later,
+                Err(err) => format!("{ERROR_PREFIX}{err:#}"),
+            },
+        };
+        Answer::Now(reply)
     }
 
     fn test_reply(&mut self, request: TestRequest) -> String {
@@ -214,8 +228,14 @@ impl State {
                     width: geo.size.w,
                     height: geo.size.h,
                     scale: output.current_scale().fractional_scale(),
+                    transform: transform_name(output.current_transform()),
                 })
             })
+            .collect();
+        let heads = self.output_heads().into_iter();
+        let outputs_off = heads
+            .filter(|head| head.active.is_none())
+            .map(|head| head.name)
             .collect();
         let pointer = self
             .seat
@@ -224,6 +244,7 @@ impl State {
             .unwrap_or_default();
         TestState {
             outputs,
+            outputs_off,
             windows: self.windows.iter().map(|w| self.window_state(w)).collect(),
             focus: self.focused_window().map(|id| id.0),
             desktop: self.desktops.current().number(),
@@ -233,6 +254,7 @@ impl State {
             switching: self.focus.is_switching(),
             locked: self.is_locked(),
             screenshot: self.screenshot_overlay_state(),
+            share_picker: self.share_picker_state(),
             shortcuts_inhibited: self.can_inhibit_shortcuts() && self.shortcuts_inhibited(),
             pointer: [pointer.x, pointer.y],
         }
@@ -289,6 +311,8 @@ fn button_states(action: Press) -> &'static [ButtonState] {
 #[derive(Serialize)]
 struct TestState {
     outputs: Vec<OutputState>,
+    /// The monitors that are connected but turned off.
+    outputs_off: Vec<String>,
     windows: Vec<WindowState>,
     focus: Option<u64>,
     /// The current desktop's number, from 1.
@@ -302,6 +326,8 @@ struct TestState {
     locked: bool,
     /// The screenshot overlay while it is open.
     screenshot: Option<OverlayState>,
+    /// The share picker while it is open.
+    share_picker: Option<SharePickerState>,
     /// Whether rustwm's shortcuts reach the focused window instead.
     shortcuts_inhibited: bool,
     pointer: [f64; 2],
@@ -315,6 +341,14 @@ struct OutputState {
     width: i32,
     height: i32,
     scale: f64,
+    transform: String,
+}
+
+/// `normal`, `90`, `flipped`, `flipped90` and so on.
+fn transform_name(transform: Transform) -> String {
+    format!("{transform:?}")
+        .trim_start_matches('_')
+        .to_lowercase()
 }
 
 /// Takes every waiting connection and watches each for its request.
@@ -405,7 +439,8 @@ fn watch_connection(stream: UnixStream, connections: &Rc<Connections>, state: &m
 
 impl Connection {
     /// Reads what has arrived. Once the line is complete, replies and asks
-    /// for the connection to be removed, which closes it.
+    /// for the connection to be removed, which closes it unless the share
+    /// picker kept a descriptor of its own to answer on.
     fn read(&mut self, mut stream: &UnixStream, state: &mut State) -> PostAction {
         let mut chunk = [0; MAX_REQUEST];
         let ended = match stream.read(&mut chunk) {
@@ -429,11 +464,13 @@ impl Connection {
             return PostAction::Continue;
         }
         let line = &self.request[..line_end.unwrap_or(self.request.len())];
-        let reply = match std::str::from_utf8(line) {
-            Ok(line) => state.control_reply(line.trim()),
-            Err(_) => format!("{ERROR_PREFIX}{USAGE}"),
+        let answer = match std::str::from_utf8(line) {
+            Ok(line) => state.control_answer(line.trim(), stream),
+            Err(_) => Answer::Now(format!("{ERROR_PREFIX}{USAGE}")),
         };
-        if let Err(err) = write_reply(stream, &reply) {
+        if let Answer::Now(reply) = answer
+            && let Err(err) = write_reply(stream, &reply)
+        {
             debug!(%err, "failed to answer a control request");
         }
         PostAction::Remove
@@ -445,7 +482,7 @@ impl Connection {
 /// than the buffer, so the stream blocks for the rest, at most
 /// [`REPLY_DEADLINE`]: only a headless test compositor sends such replies,
 /// and a test client reads them straight away.
-fn write_reply(mut stream: &UnixStream, reply: &str) -> std::io::Result<()> {
+pub(crate) fn write_reply(mut stream: &UnixStream, reply: &str) -> std::io::Result<()> {
     stream.set_nonblocking(false)?;
     stream.set_write_timeout(Some(REPLY_DEADLINE))?;
     stream.write_all(format!("{reply}\n").as_bytes())

@@ -8,7 +8,7 @@ Every app opens full screen. Snap windows to halves and quarters from the keyboa
 
 ```sh
 sudo dnf install cargo mesa-libEGL-devel libxkbcommon-devel wayland-devel libseat-devel libinput-devel mesa-libgbm-devel libdrm-devel systemd-devel
-sudo dnf install waybar network-manager-applet mako swaylock swayidle wlopm grim slurp xdg-desktop-portal-wlr fuzzel brightnessctl plocate xwayland-satellite upower python3-gobject gtk4 libadwaita
+sudo dnf install waybar network-manager-applet mako swaylock swayidle wlopm grim slurp xdg-desktop-portal-wlr brightnessctl plocate xwayland-satellite upower python3-gobject gtk4 libadwaita
 make
 sudo make install
 ```
@@ -28,6 +28,7 @@ Log out and pick "rustwm" from the gear menu on the login screen. Run `make && s
 | `Ctrl+Super+Left` / `Ctrl+Super+Right` | Show the previous / next desktop |
 | Three-finger swipe left / right / up / down | Next desktop / previous desktop / open the overview / close it |
 | `Super+1` … `Super+9` / `Super+Shift+1` … `Super+Shift+9` | Show desktop 1 to 9 / move the window to that desktop |
+| `Super+Shift+Left` / `Super+Shift+Right` | Move the window to the monitor on that side |
 | `Super+p` | Pin the window to every desktop, or unpin it |
 | `Super+Return` / `Super+f` / `Super+b` | Terminal / file manager / browser |
 | `Super+q` or `Alt+F4` | Close the window |
@@ -55,6 +56,6 @@ Search for "rustwm Settings" in the overview to change the common settings in a 
 
 ## Known limitations
 
-- One monitor, the first connected one ([#7](https://github.com/tonsV2/rustwm/issues/7)), and only the primary GPU.
+- Only monitors connected to the primary GPU are used.
 - An app whose minimum size is larger than its slot draws past the slot's edge.
 - X11 apps need `xwayland-satellite`. rustwm sets `_JAVA_AWT_WM_NONREPARENTING=1` for every app in the session, so Java apps fill their window; JetBrains IDEs can run on Wayland with `-Dawt.toolkit.name=WLToolkit` (Help → Edit Custom VM Options).

@@ -6,6 +6,7 @@ mod compositor;
 mod foreign_toplevel;
 mod idle;
 mod layer_shell;
+mod output_management;
 mod output_power;
 mod pointer_constraints;
 mod session_lock;
@@ -57,6 +58,7 @@ use tracing::info;
 
 pub use idle::IdleNotifyState;
 pub use layer_shell::handle_commit as handle_layer_commit;
+pub use output_management::OutputManagementState;
 pub use output_power::OutputPowerState;
 pub use session_lock::{LOCKED_BACKGROUND, ScreenLock};
 pub use toplevel_icon::ToplevelIconManager;
