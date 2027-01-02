@@ -60,6 +60,11 @@ TOML
     printf '\n[screenshot]\ndirectory = "%s"\n' "$tmp/Pictures/Screenshots" >>"$tmp/rustwm/config.toml"
 fi
 
+# Shares ask through this checkout's chooser rather than an installed one.
+mkdir -p "$tmp/xdg-desktop-portal-wlr"
+printf '[screencast]\nchooser_type=dmenu\nchooser_cmd="%s"\n' "$root/target/debug/rustwm-share-chooser" \
+    >"$tmp/xdg-desktop-portal-wlr/rustwm"
+
 export XDG_CONFIG_HOME="$tmp"
 # Screenshots go here unless the config sets screenshot.directory, never to the
 # user's own pictures. Fedora's xdg-user-dir ignores XDG_PICTURES_DIR and falls
