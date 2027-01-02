@@ -23,7 +23,7 @@ use smithay::{
             output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements},
         },
         egl::{EGLContext, EGLDevice, EGLDisplay},
-        input::InputEvent,
+        input::{GestureBeginEvent, InputEvent},
         libinput::{LibinputInputBackend, LibinputSessionInterface},
         renderer::{
             ImportDma, ImportMemWl,
@@ -49,7 +49,7 @@ use smithay::{
         drm::control::{
             self, Device as ControlDevice, ModeTypeFlags, ResourceHandles, connector, crtc,
         },
-        input::{self, Libinput},
+        input::{self, Libinput, event::gesture::GestureEventCoordinates},
         rustix::fs::OFlags,
         wayland_server::{DisplayHandle, backend::GlobalId},
     },
@@ -71,6 +71,7 @@ use crate::{
     output_layout,
     screens::{self, Display, FrameLoop, Monitor, Refused},
     state::{Backend, State},
+    swipe::SwipeInput,
     switcher::SwitcherElement,
 };
 
@@ -307,7 +308,21 @@ fn insert_sources(
                     _ => {}
                 }
             }
-            state.process_input_event(event);
+            // Converted here, where the event is still libinput's own:
+            // Smithay's trait has only the accelerated movement.
+            match event {
+                InputEvent::GestureSwipeBegin { event } => state.inject_swipe(SwipeInput::Begin {
+                    fingers: event.fingers(),
+                }),
+                InputEvent::GestureSwipeUpdate { event } => {
+                    state.inject_swipe(SwipeInput::Update {
+                        dx: event.dx_unaccelerated(),
+                        dy: event.dy_unaccelerated(),
+                    })
+                }
+                InputEvent::GestureSwipeEnd { .. } => state.inject_swipe(SwipeInput::End),
+                event => state.process_input_event(event),
+            }
         })
         .map_err(|e| insert_error(e.error))?;
 

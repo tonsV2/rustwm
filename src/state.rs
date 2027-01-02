@@ -98,6 +98,7 @@ use crate::{
     screenshot::Screenshots,
     session::ChildEnv,
     share_picker::SharePicker,
+    swipe::Swipe,
     switcher::Switcher,
     udev::UdevData,
     window::ManagedWindow,
@@ -253,6 +254,7 @@ pub struct State {
     /// The focused window and its layout when the current Super hold started, so a group member zoomed to full screen can go back to that tile.
     pub snap_hold: Option<(WindowId, Layout)>,
     pub bindings: Bindings,
+    pub swipe: Swipe,
     /// The held key whose action repeats, and the timer repeating it.
     pub key_repeat: Option<(u32, RegistrationToken)>,
     /// Pointer buttons whose press the overview or the switcher took. Their
@@ -448,6 +450,7 @@ impl State {
             groups: Groups::default(),
             snap_hold: None,
             bindings: Bindings::default(),
+            swipe: Swipe::default(),
             key_repeat: None,
             suppressed_buttons: HashSet::new(),
             shell_click: None,

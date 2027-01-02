@@ -40,6 +40,7 @@ mod security;
 mod session;
 mod share_picker;
 mod state;
+mod swipe;
 mod switcher;
 mod system;
 mod udev;

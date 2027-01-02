@@ -25,6 +25,7 @@ use crate::{
     layout::{Direction, Layout, Rect},
     outputs,
     state::State,
+    swipe::{self, SwipeInput},
     switcher::SCROLL_STEP,
     udev,
 };
@@ -133,6 +134,34 @@ impl State {
         self.user_activity(Activity::Other);
         let time = self.input_time();
         self.handle_pointer_axis(input, time);
+    }
+
+    /// A touchpad swipe, from libinput or the control socket.
+    pub fn inject_swipe(&mut self, input: SwipeInput) {
+        self.user_activity(Activity::Other);
+        let Some(direction) = self.swipe.input(input) else {
+            return;
+        };
+        // Super held meanwhile is a modifier, so letting it go must not
+        // toggle the overview.
+        self.bindings.pointer_button();
+        if let Some(action) = swipe::action(direction, self.swipe_scene()) {
+            info!(?direction, "swipe");
+            self.run_action(action);
+        }
+    }
+
+    fn swipe_scene(&self) -> swipe::Scene {
+        swipe::Scene {
+            blocked: self.is_locked()
+                || self.end_session.is_modal()
+                || self.screenshot_overlay_open()
+                || self.focus.is_switching()
+                || (self.can_inhibit_shortcuts() && self.shortcuts_inhibited()),
+            menu: self.overview.open && self.layer_menu_open(),
+            overview: self.overview.open,
+            desktop: self.desktops.current(),
+        }
     }
 
     /// Counts a virtual keyboard's key as user activity and says whether it
