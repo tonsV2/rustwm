@@ -270,7 +270,7 @@ impl Switcher {
         self.cache = None;
     }
 
-    fn app(&mut self, app_id: &str) -> AppInfo {
+    pub(crate) fn app(&mut self, app_id: &str) -> AppInfo {
         self.apps
             .entry(app_id.to_string())
             .or_insert_with(|| apps::app_info(app_id))
@@ -452,14 +452,7 @@ impl State {
         let Some((len, selected)) = self.focus.switch_position() else {
             return false;
         };
-        // Turning back starts afresh, so the first notch the other way
-        // moves at once.
-        if self.switcher.scroll * delta < 0.0 {
-            self.switcher.scroll = 0.0;
-        }
-        self.switcher.scroll += delta;
-        let steps = (self.switcher.scroll / SCROLL_STEP).trunc();
-        self.switcher.scroll -= steps * SCROLL_STEP;
+        let steps = scroll_steps(&mut self.switcher.scroll, delta);
         if steps != 0.0 {
             // Stop at the ends rather than wrapping round as Tab does, so
             // scrolling past the last window does not jump to the first.
@@ -633,37 +626,44 @@ impl State {
         let Some(geometry) = self.space.output_geometry(output) else {
             return Vec::new();
         };
-        let screen = (geometry.size.w, geometry.size.h);
-        let scale = output.current_scale().fractional_scale();
         let panel = Panel::new(
             view.entries.len(),
             view.selected,
-            screen,
+            (geometry.size.w, geometry.size.h),
             self.config.switcher.wrap,
         );
+        let shown = view.entries[panel.first..panel.first + panel.count]
+            .iter()
+            .map(|entry| Shown {
+                places: self.thumbnail_places(&entry.windows),
+                screen: match entry.windows.as_slice() {
+                    [_] => None,
+                    group => group_screen(&self.space, &self.windows, group, output),
+                },
+            })
+            .collect();
+        self.grid_elements(&view, &panel, shown, output)
+    }
+
+    /// The grid of `view` laid out as `panel` on `output`, front to back.
+    /// `shown` has what each entry the panel shows is drawn from.
+    pub(crate) fn grid_elements(
+        &mut self,
+        view: &View,
+        panel: &Panel,
+        shown: Vec<Shown>,
+        output: &Output,
+    ) -> Vec<SwitcherElement> {
+        let scale = output.current_scale().fractional_scale();
         // Whole physical pixels, so the images are not blurred.
         let origin = panel
             .origin()
             .to_f64()
             .to_physical(scale)
             .to_i32_round::<i32>();
-
-        // The screen each shown group is drawn as: the same one
-        // `entry_thumbnails` places its members on, so the backdrop and the
-        // members agree when the group is on another output.
-        let screens: Vec<Option<Size<i32, Logical>>> = view.entries
-            [panel.first..panel.first + panel.count]
-            .iter()
-            .map(|entry| match entry.windows.as_slice() {
-                [_] => None,
-                group => group_screen(&self.space, &self.windows, group, output).map(|r| r.size),
-            })
-            .collect();
-        let places: Vec<_> = view.entries[panel.first..panel.first + panel.count]
-            .iter()
-            .map(|entry| self.thumbnail_places(&entry.windows))
-            .collect();
-        let images = self.switcher.images(&view, &panel, &screens, scale);
+        let screens: Vec<Option<Size<i32, Logical>>> =
+            shown.iter().map(|s| s.screen.map(|r| r.size)).collect();
+        let images = self.switcher.images(view, panel, &screens, scale);
         let renderer = self.backend.renderer();
         let image_element = |renderer: &mut GlesRenderer, buffer: &MemoryRenderBuffer| {
             MemoryRenderBufferRenderElement::from_buffer(
@@ -686,10 +686,10 @@ impl State {
         };
 
         let mut elements = vec![SwitcherElement::Image(above)];
-        for (slot, places) in places.into_iter().enumerate() {
+        for (slot, Shown { places, screen }) in shown.into_iter().enumerate() {
             let thumbnail = Thumbnail {
                 places,
-                screen: None,
+                screen,
                 thumb: panel.thumb_box(slot),
             };
             elements.extend(entry_thumbnails(
@@ -704,6 +704,15 @@ impl State {
         elements.push(SwitcherElement::Image(below));
         elements
     }
+}
+
+/// What one entry in the grid is drawn from.
+pub(crate) struct Shown {
+    /// As in [`Thumbnail`].
+    pub(crate) places: Vec<(WindowId, Option<Point<i32, Logical>>)>,
+    /// The screen a group or a monitor is drawn as, which its backdrop takes
+    /// the shape of; `None` for a single window.
+    pub(crate) screen: Option<Rectangle<i32, Logical>>,
 }
 
 /// What a thumbnail shows, and where.
@@ -862,18 +871,18 @@ pub(crate) fn app_id_and_title(surface: &WlSurface) -> (String, String) {
 /// Where the switcher's parts go, in logical pixels relative to its top
 /// left corner.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Panel {
+pub(crate) struct Panel {
     width: i32,
     height: i32,
     /// The first window shown; long lists scroll by whole rows to keep the
     /// highlight in view.
-    first: usize,
+    pub(crate) first: usize,
     /// How many windows are shown.
-    count: usize,
+    pub(crate) count: usize,
     /// How many windows there are, shown or not.
     windows: usize,
     /// Tiles per row.
-    columns: usize,
+    pub(crate) columns: usize,
     /// The size of a thumbnail's box, smaller than [`THUMB_WIDTH`] by
     /// [`THUMB_HEIGHT`] when many windows are open.
     thumb: (i32, i32),
@@ -967,7 +976,7 @@ impl Panel {
     }
 
     /// How many rows are shown.
-    fn rows(&self) -> usize {
+    pub(crate) fn rows(&self) -> usize {
         self.count.div_ceil(self.columns).max(1)
     }
 
@@ -1034,7 +1043,7 @@ impl Panel {
     }
 
     /// The panel's top left corner relative to the screen's: centred on it.
-    fn origin(&self) -> Point<i32, Logical> {
+    pub(crate) fn origin(&self) -> Point<i32, Logical> {
         Point::from((
             (self.screen.0 - self.width) / 2,
             (self.screen.1 - self.height) / 2,
@@ -1042,7 +1051,7 @@ impl Panel {
     }
 
     /// What is at `pos`, relative to the panel's top left corner.
-    fn hit(&self, pos: Point<f64, Logical>) -> Hit {
+    pub(crate) fn hit(&self, pos: Point<f64, Logical>) -> Hit {
         let inside = |r: Rectangle<i32, Logical>| r.to_f64().contains(pos);
         if !inside(Rectangle::from_size((self.width, self.height).into())) {
             return Hit::Outside;
@@ -1086,9 +1095,23 @@ impl Panel {
     }
 }
 
+/// Adds scrolling by `delta` logical pixels to what is `pending`, and takes
+/// out the whole steps it makes, negative for up or left.
+pub(crate) fn scroll_steps(pending: &mut f64, delta: f64) -> f64 {
+    // Turning back starts afresh, so the first notch the other way moves at
+    // once.
+    if *pending * delta < 0.0 {
+        *pending = 0.0;
+    }
+    *pending += delta;
+    let steps = (*pending / SCROLL_STEP).trunc();
+    *pending -= steps * SCROLL_STEP;
+    steps
+}
+
 /// The window a row down or up from `selected` in a grid of `len` windows
 /// and `columns` columns; None on the first or last row.
-fn row_target(len: usize, selected: usize, columns: usize, down: bool) -> Option<usize> {
+pub(crate) fn row_target(len: usize, selected: usize, columns: usize, down: bool) -> Option<usize> {
     if !down {
         return selected.checked_sub(columns);
     }
@@ -1113,7 +1136,7 @@ fn tile_size(thumb: (i32, i32)) -> (i32, i32) {
 
 /// Where on the switcher a click landed.
 #[derive(Debug, PartialEq, Eq)]
-enum Hit {
+pub(crate) enum Hit {
     Outside,
     /// On the panel, between the tiles.
     Panel,
@@ -1775,6 +1798,18 @@ mod tests {
         assert_eq!(row_target(9, 6, 5, true), None);
         assert_eq!(row_target(9, 6, 5, false), Some(1));
         assert_eq!(row_target(9, 2, 5, false), None);
+    }
+
+    #[test]
+    fn small_scrolls_add_up_to_steps() {
+        let mut pending = 0.0;
+        assert_eq!(scroll_steps(&mut pending, 10.0), 0.0);
+        assert_eq!(scroll_steps(&mut pending, 10.0), 1.0);
+        assert_eq!(pending, 5.0);
+        // Turning back drops the 5 left over.
+        assert_eq!(scroll_steps(&mut pending, -SCROLL_STEP), -1.0);
+        assert_eq!(pending, 0.0);
+        assert_eq!(scroll_steps(&mut pending, 3.0 * SCROLL_STEP), 3.0);
     }
 
     #[test]
