@@ -146,12 +146,14 @@ impl State {
 
     /// Tells a waiting locker that the session is locked if nothing from
     /// before the lock is on any screen any more: every output that is on has
-    /// shown a locked frame, or the backend shows nothing at all.
+    /// shown a locked frame, or the backend shows nothing at all. A monitor
+    /// that shows no new frames could show the desktop until it is off, so the
+    /// hardware backend turns it off while locking.
     pub fn confirm_lock(&mut self) {
         if !self.is_locking() {
             return;
         }
-        let mut lit = self.space.outputs().filter(|o| !self.is_powered_off(o));
+        let mut lit = self.space.outputs().filter(|o| self.shows_picture(o));
         if self.is_showing() && !self.screen_lock.locked_frames.cover(&mut lit) {
             return;
         }
