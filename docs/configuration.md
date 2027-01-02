@@ -1,12 +1,13 @@
 # Configuration
 
-Settings live in `~/.config/rustwm/config.toml`. Copy [resources/config.toml](../resources/config.toml) there as a starting point. Everything is optional. Saving the file applies it right away: pointer and touchpad settings, the keyboard layout and repeat, the output scale, commands, the indicator and the night light. A file with a mistake is reported in the log and the current settings stay. The panel's `command`, `position` and `mode`, `notifications.command`, `battery.command` and `[autostart]` apply the next time rustwm starts.
+Settings live in `~/.config/rustwm/config.toml`. Copy [resources/config.toml](../resources/config.toml) there as a starting point. Everything is optional. Saving the file applies it right away: pointer and touchpad settings, the keyboard layout and repeat, the outputs' scale and position, commands, the level and desktop indicators and the night light. Changing a monitor's scale also replaces the one set for it by a [display tool](usage.md#display-tools) such as `kanshi`, and changing the position of a connected monitor replaces the positions a tool set for all of them. A file with a mistake is reported in the log and the current settings stay. The panel's `command`, `position` and `mode`, `notifications.command`, `battery.command` and `[autostart]` apply the next time rustwm starts.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `output.scale` | guessed from pixel density | Output scale, e.g. `1.25` |
-| `output.monitor.<name>.scale` | `output.scale` | The scale of the monitor on one connector, e.g. `[output.monitor.DP-1]` |
+| `output.monitor.<name>.scale` | `output.scale` | The scale of the monitor on one connector, e.g. `[output.monitor.DP-1]`. The log names each connector when it is used (`output added output="DP-1"`), and `ls /sys/class/drm` lists them all, as `card1-DP-1` |
 | `output.monitor.<name>.x`, `y` | in a row, a built-in panel first, then by name | Where that monitor's top left corner is relative to the others', in logical pixels (pixels divided by the scale). Set both; from the command line with `rustwm config set output.monitor.DP-1 '{ x = 0, y = 0 }'`. Monitors without a position go to the right, and if two overlap, or one touches none of the others along an edge, all go in the row |
+| `output.reconnect_wait_ms` | `10000` | How long after a monitor is disconnected its windows still go back to it when it returns, in milliseconds. `0`: they stay on the monitor they moved to |
 | `input.pointer_speed` | `0.0` | Pointer acceleration, `-1.0` to `1.0` |
 | `input.natural_scroll` | `false` | Touchpad content follows the fingers |
 | `input.tap_to_click` | `true` | Tap the touchpad to click |
@@ -23,6 +24,7 @@ Settings live in `~/.config/rustwm/config.toml`. Copy [resources/config.toml](..
 | `screenshot.directory` | `Screenshots` in the pictures directory (`$XDG_PICTURES_DIR`, else `xdg-user-dir PICTURES`), or else `~/Pictures/Screenshots` | Where screenshots are saved. `~` or `$HOME` at the start is your home directory. Created if missing |
 | `lock.fade_ms` | `10000` | How long the screen takes to fade to black before an idle timeout longer than that, such as swayidle's lock, fires, in milliseconds. `0` leaves the screen as it is until the lock |
 | `osd.enabled` | `true` | Show the brightness and volume level after a key press; turn off if you run your own indicator (swayosd, wob) |
+| `osd.desktops` | `true` | Show the desktops in use and which one is shown for a second after switching desktop, on every monitor. Separate from `osd.enabled` |
 | `autostart.commands` | none | Commands started once rustwm is ready, such as swayidle; they stop when rustwm exits |
 | `panel.position` | `"top"` | `"top"` or `"bottom"` |
 | `panel.mode` | `"auto-hide"` | `"auto-hide"`: slides in when the pointer touches the panel's screen edge and out again after it leaves, pushing the windows aside while it shows. `"always"`: always shown, windows laid out beside it |
@@ -46,7 +48,7 @@ The sunset schedule needs no network or location service: the sun's position is 
 
 ## Settings window
 
-"rustwm Settings" in the overview (`rustwm-settings`) changes the output scale, night light, mouse and touchpad, keyboard, panel, on-screen display and a few more settings as you move the controls. Settings that apply after a restart say so. A value rustwm does not accept is not written: the control goes back to the value in the file and the reason shows beside it. Changes made to `config.toml` elsewhere show up in the window, and everything it does not manage, comments included, stays as it is.
+"rustwm Settings" in the overview (`rustwm-settings`) changes the output scale, night light, mouse and touchpad, keyboard, panel, brightness and volume level, desktop indicator and a few more settings as you move the controls. Settings that apply after a restart say so. A value rustwm does not accept is not written: the control goes back to the value in the file and the reason shows beside it. Changes made to `config.toml` elsewhere show up in the window, and everything it does not manage, comments included, stays as it is.
 
 The scale is that of the monitor the window is on: its own (`output.monitor.<name>.scale`) if the file sets one or several monitors are connected, and `output.scale` otherwise. "Automatic scale" removes both. The window asks whether to keep a new scale and goes back to the old one after 15 seconds without an answer. Monitor positions, commands, `[autostart]` and the night light's schedule and location are only in the file.
 

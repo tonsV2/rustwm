@@ -68,6 +68,7 @@ impl XdgShellHandler for State {
         self.space.unmap_elem(&window.window);
         self.leave_desktop(window.id);
         self.groups.remove(window.id);
+        self.reconnects.forget_window(window.id);
         self.sync_focus();
     }
 

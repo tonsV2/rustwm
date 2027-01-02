@@ -132,17 +132,37 @@ impl Desktops {
         self.is_pinned(id) || self.place(id) == Some(Place::On(desktop))
     }
 
-    /// The desktops to choose from: the ones with windows of their own, the
-    /// current one, and the first other one without, for starting afresh.
-    /// Pinned windows are everywhere, so they do not count.
-    pub fn choices(&self) -> Vec<Desktop> {
-        let used = |desktop: Desktop| {
-            desktop == self.current || self.windows.values().any(|&p| p == Place::On(desktop))
-        };
-        let all = (0..COUNT).map(Desktop);
-        let empty = all.clone().find(|&desktop| !used(desktop));
-        all.filter(|&desktop| used(desktop) || Some(desktop) == empty)
+    /// The desktops in use, in order: the ones with windows of their own and
+    /// the current one. Pinned windows are everywhere, so they do not count.
+    pub fn used(&self) -> Vec<Desktop> {
+        (0..COUNT)
+            .map(Desktop)
+            .filter(|&desktop| {
+                desktop == self.current || self.windows.values().any(|&p| p == Place::On(desktop))
+            })
             .collect()
+    }
+
+    /// The desktops to choose from: the ones in use and the first other one,
+    /// for starting afresh.
+    pub fn choices(&self) -> Vec<Desktop> {
+        let mut choices = self.used();
+        let empty = (0..COUNT).map(Desktop).find(|d| !choices.contains(d));
+        choices.extend(empty);
+        choices.sort();
+        choices
+    }
+
+    /// The desktops next to the current one whose edge the overview shows:
+    /// the one before and the one after, each only if it is among the
+    /// [`choices`](Self::choices). An unused one in between shows nothing.
+    pub fn neighbours(&self) -> (Option<Desktop>, Option<Desktop>) {
+        let choices = self.choices();
+        let offered = |desktop: Option<Desktop>| desktop.filter(|d| choices.contains(d));
+        (
+            offered(self.current.previous()),
+            offered(self.current.next()),
+        )
     }
 
     /// Puts a newly mapped window at `place`, out of any focus history it
@@ -297,10 +317,12 @@ impl Desktops {
 impl State {
     /// Shows `desktop` on every output, with the focus on the window used
     /// last there, or still on the focused window if that is pinned. Closes
-    /// the overview, also when `desktop` is already the current one.
+    /// the overview and shows the desktop indicator, also when `desktop` is
+    /// already the current one.
     pub fn switch_desktop(&mut self, desktop: Desktop) {
         if desktop == self.desktops.current() {
             self.close_overview();
+            self.show_desktop_indicator();
             return;
         }
         self.focus.cancel_switch();
@@ -335,6 +357,7 @@ impl State {
             self.sync_focus();
             self.refresh_pointer_focus();
         }
+        self.show_desktop_indicator();
     }
 
     /// The windows `desktop` shows, back to front, given its `stack`. That
@@ -534,7 +557,7 @@ impl State {
 
     /// Window `id` and the windows of the current desktop that move with it,
     /// most recently used first: dialogs with their window, a group whole.
-    fn moving_with(&self, id: WindowId) -> Vec<WindowId> {
+    pub fn moving_with(&self, id: WindowId) -> Vec<WindowId> {
         let order = self.focus.order();
         let mut moving = vec![id];
         // A group brings in its members' dialogs, and a dialog can be in a
@@ -587,32 +610,65 @@ mod tests {
 
     #[test]
     fn the_choices_are_the_used_desktops_and_one_empty_one() {
-        let choices = |desktops: &Desktops| -> Vec<usize> {
-            desktops
-                .choices()
-                .into_iter()
-                .map(Desktop::number)
-                .collect()
+        let numbers = |desktops: Vec<Desktop>| -> Vec<usize> {
+            desktops.into_iter().map(Desktop::number).collect()
         };
+        let used = |desktops: &Desktops| numbers(desktops.used());
+        let choices = |desktops: &Desktops| numbers(desktops.choices());
         let mut focus = FocusHistory::default();
         let mut desktops = Desktops::default();
+        assert_eq!(used(&desktops), [1]);
         assert_eq!(choices(&desktops), [1, 2]);
 
         desktops.open(WindowId(1), Place::Pinned, &mut focus);
+        assert_eq!(used(&desktops), [1]);
         assert_eq!(choices(&desktops), [1, 2]);
 
         desktops.open(WindowId(2), Place::On(desktop(2)), &mut focus);
         desktops.open(WindowId(3), Place::On(desktop(5)), &mut focus);
+        assert_eq!(used(&desktops), [1, 2, 5]);
         assert_eq!(choices(&desktops), [1, 2, 3, 5]);
 
+        // The current desktop counts though it is empty, and 1 no longer does.
         desktops.switch(desktop(7), Vec::new(), &mut focus);
+        assert_eq!(used(&desktops), [2, 5, 7]);
         assert_eq!(choices(&desktops), [1, 2, 5, 7]);
 
         for number in 1..=9 {
             let id = WindowId(10 + u64::from(number));
             desktops.open(id, Place::On(desktop(number)), &mut focus);
         }
-        assert_eq!(choices(&desktops), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        assert_eq!(used(&desktops), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        assert_eq!(choices(&desktops), used(&desktops));
+    }
+
+    #[test]
+    fn the_neighbours_are_the_adjacent_desktops_to_choose_from() {
+        // Desktops with a window each on `used`, while `current` is shown.
+        let neighbours = |used: &[u8], current: u8| {
+            let (mut desktops, mut focus) = (Desktops::default(), FocusHistory::default());
+            for &number in used {
+                let id = WindowId(u64::from(number));
+                desktops.open(id, Place::On(desktop(number)), &mut focus);
+            }
+            desktops.switch(desktop(current), Vec::new(), &mut focus);
+            let (previous, next) = desktops.neighbours();
+            (previous.map(Desktop::number), next.map(Desktop::number))
+        };
+        assert_eq!(neighbours(&[1, 2], 1), (None, Some(2)));
+        // 3 is the lowest-numbered empty one.
+        assert_eq!(neighbours(&[1, 2], 2), (Some(1), Some(3)));
+        assert_eq!(neighbours(&[1, 5], 5), (None, None));
+        assert_eq!(neighbours(&[8, 9], 9), (Some(8), None));
+    }
+
+    #[test]
+    fn a_pinned_window_does_not_make_a_neighbour() {
+        let (mut desktops, mut focus) = (Desktops::default(), FocusHistory::default());
+        desktops.open(WindowId(1), Place::Pinned, &mut focus);
+        assert_eq!(desktops.neighbours(), (None, Some(desktop(2))));
+        desktops.switch(desktop(3), ids(&[1]), &mut focus);
+        assert_eq!(desktops.neighbours(), (None, None));
     }
 
     #[test]

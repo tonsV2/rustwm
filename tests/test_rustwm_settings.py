@@ -6,6 +6,7 @@ import unittest
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
+from unittest import mock
 
 SCRIPT = Path(__file__).parents[1] / "resources" / "rustwm-settings"
 loader = SourceFileLoader("rustwm_settings", str(SCRIPT))
@@ -36,6 +37,15 @@ class SettingsTest(unittest.TestCase):
         error = "TOML parse error at line 2, column 8\n  |\n2 | mode = 1\n  |  ^\nwrong type\n"
         self.assertEqual(app.summary(error), "TOML parse error at line 2, column 8: wrong type")
         self.assertEqual(app.summary(""), "unknown error")
+
+    def test_the_two_indicators_have_a_switch_each(self):
+        # Real rows need a display.
+        rows = {name: mock.DEFAULT for name in ["AutomaticScale", "Scale", "Switch", "Number", "Slider", "Choice", "Text"]}
+        with mock.patch.multiple(app, **rows) as made:
+            app.pages()
+        titles = {call.args[0]: call.args[1] for call in made["Switch"].call_args_list}
+        self.assertEqual(titles["osd.enabled"], "Brightness and volume level")
+        self.assertEqual(titles["osd.desktops"], "Desktop indicator")
 
 
 if __name__ == "__main__":

@@ -4,10 +4,17 @@
 
 use serde::Serialize;
 
-use crate::{focus::WindowId, layout::Rect};
+use crate::{
+    focus::WindowId,
+    layout::{Direction, Rect},
+};
 
 /// How far from a handle's middle a press still takes it.
 const HANDLE_REACH: f64 = 12.0;
+
+/// How far an arrow key moves the area, alone and with Shift.
+const NUDGE: i32 = 1;
+const FAR_NUDGE: i32 = 10;
 
 /// An output the overlay covers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -300,6 +307,40 @@ impl Machine {
             return Step::Redraw;
         }
         step
+    }
+
+    /// The area the arrow keys can move. A drag goes on from where it
+    /// started, so there is none during one.
+    pub fn movable(&self) -> Option<Selection> {
+        if self.mode != Mode::Area || self.drag.is_some() {
+            return None;
+        }
+        self.selection()
+    }
+
+    /// Moves the selected area one step, as a press of an arrow key does.
+    pub fn nudge(&mut self, direction: Direction, far: bool) -> Step {
+        let distance = if far { FAR_NUDGE } else { NUDGE };
+        self.shift(match direction {
+            Direction::Left => (-distance, 0),
+            Direction::Right => (distance, 0),
+            Direction::Up => (0, -distance),
+            Direction::Down => (0, distance),
+        })
+    }
+
+    /// Moves the selected area by `by`, up to the edges of its screen. Each
+    /// axis stops at its own edge, so the area slides along one.
+    pub fn shift(&mut self, by: (i32, i32)) -> Step {
+        let Some(Selection { screen, rect }) = self.movable() else {
+            return Step::Nothing;
+        };
+        let to = moved(rect, (0, 0), by, self.screens[screen].area);
+        if to == rect {
+            return Step::Nothing;
+        }
+        self.selection = Some(Selection { screen, rect: to });
+        Step::Redraw
     }
 
     pub fn confirm(&mut self) -> Step {
@@ -654,6 +695,63 @@ mod tests {
         assert_eq!(machine.highlight(), None);
         assert_eq!(machine.press((1050.0, 350.0)), Step::Nothing);
         assert_eq!(machine.confirm(), Step::Nothing);
+    }
+
+    #[test]
+    fn the_arrow_keys_move_the_area_up_to_the_screens_edges() {
+        let mut machine = square();
+        assert_eq!(machine.nudge(Direction::Right, false), Step::Redraw);
+        assert_eq!(machine.nudge(Direction::Down, true), Step::Redraw);
+        assert_eq!(rect(&machine), Rect::new(301, 310, 200, 200));
+        assert_eq!(machine.nudge(Direction::Left, false), Step::Redraw);
+        assert_eq!(machine.nudge(Direction::Up, true), Step::Redraw);
+        assert_eq!(rect(&machine), Rect::new(300, 300, 200, 200));
+
+        for (direction, edge) in [
+            (Direction::Left, (0, 300)),
+            (Direction::Up, (0, 0)),
+            (Direction::Right, (800, 0)),
+            (Direction::Down, (800, 600)),
+        ] {
+            while machine.nudge(direction, true) == Step::Redraw {}
+            assert_eq!(rect(&machine), Rect::new(edge.0, edge.1, 200, 200));
+        }
+    }
+
+    #[test]
+    fn the_area_slides_along_an_edge() {
+        let mut machine = square();
+        assert_eq!(machine.shift((600, 50)), Step::Redraw);
+        assert_eq!(rect(&machine), Rect::new(800, 350, 200, 200));
+        assert_eq!(machine.shift((30, 30)), Step::Redraw);
+        assert_eq!(rect(&machine), Rect::new(800, 380, 200, 200));
+        assert_eq!(machine.shift((30, 900)), Step::Redraw);
+        assert_eq!(rect(&machine), Rect::new(800, 600, 200, 200));
+        assert_eq!(machine.shift((30, 30)), Step::Nothing);
+        assert_eq!(machine.shift((0, 0)), Step::Nothing);
+    }
+
+    #[test]
+    fn the_arrow_keys_do_nothing_without_an_area_to_move() {
+        let mut machine = machine();
+        assert_eq!(machine.movable(), None);
+        assert_eq!(machine.nudge(Direction::Left, false), Step::Nothing);
+
+        let mut machine = square();
+        machine.press((400.0, 400.0));
+        machine.motion((410.0, 400.0));
+        assert_eq!(machine.movable(), None);
+        assert_eq!(machine.nudge(Direction::Down, false), Step::Nothing);
+        assert_eq!(machine.shift((5, 5)), Step::Nothing);
+        machine.release((410.0, 400.0));
+        assert_eq!(rect(&machine), Rect::new(310, 300, 200, 200));
+
+        machine.select_mode(Mode::Window);
+        assert_eq!(machine.movable(), None);
+        assert_eq!(machine.nudge(Direction::Left, false), Step::Nothing);
+        machine.select_mode(Mode::Area);
+        assert!(machine.movable().is_some());
+        assert_eq!(rect(&machine), Rect::new(310, 300, 200, 200));
     }
 
     #[test]

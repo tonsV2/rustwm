@@ -39,14 +39,28 @@ pub struct Config {
     pub night_light: NightLightConfig,
 }
 
-#[derive(Debug, Default, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct OutputConfig {
     /// Output scale, such as 1.25. Unset means a guess from the monitor's
     /// pixel density.
     pub scale: Option<f64>,
+    /// How long after a monitor is disconnected its windows still go back to
+    /// it when it returns; 0 leaves them where they went.
+    pub reconnect_wait_ms: u64,
     /// Settings of single monitors, by connector name, such as `DP-1`.
     pub monitor: BTreeMap<String, MonitorConfig>,
+}
+
+impl Default for OutputConfig {
+    fn default() -> Self {
+        Self {
+            scale: None,
+            // Docks and monitors waking up often take 3 to 8 seconds.
+            reconnect_wait_ms: 10_000,
+            monitor: BTreeMap::new(),
+        }
+    }
 }
 
 impl OutputConfig {
@@ -56,6 +70,11 @@ impl OutputConfig {
             .get(name)
             .and_then(|monitor| monitor.scale)
             .or(self.scale)
+    }
+
+    /// The configured position of the monitor on connector `name`.
+    pub fn position_of(&self, name: &str) -> Option<(i32, i32)> {
+        self.monitor.get(name)?.position()
     }
 
     /// What is wrong with the values, which TOML alone cannot check.
@@ -79,7 +98,7 @@ impl OutputConfig {
 
 /// How far from the origin a monitor may be placed; far beyond any real
 /// arrangement, and small enough that adding monitor sizes cannot overflow.
-const MAX_POSITION: i32 = 100_000;
+pub const MAX_POSITION: i32 = 100_000;
 
 #[derive(Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
@@ -260,17 +279,24 @@ pub struct ScreenshotConfig {
     pub directory: Option<String>,
 }
 
-/// The on-screen indicator shown after a brightness or volume key.
+/// The on-screen indicators: the level after a brightness or volume key, and
+/// the desktops after a switch.
 #[derive(Debug, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct OsdConfig {
-    /// Off for people who run their own indicator, such as swayosd or wob.
+    /// The level only. Off for people who run their own indicator, such as
+    /// swayosd or wob.
     pub enabled: bool,
+    /// The desktops, whatever `enabled` says: no other indicator knows them.
+    pub desktops: bool,
 }
 
 impl Default for OsdConfig {
     fn default() -> Self {
-        Self { enabled: true }
+        Self {
+            enabled: true,
+            desktops: true,
+        }
     }
 }
 
@@ -647,6 +673,14 @@ mod tests {
     }
 
     #[test]
+    fn the_wait_for_a_monitor_to_return() {
+        let wait = |text| Config::parse(text).unwrap().output.reconnect_wait_ms;
+        assert_eq!(wait("[output]\nscale = 1.25\n"), 10_000);
+        assert_eq!(wait("[output]\nreconnect_wait_ms = 0\n"), 0);
+        assert!(Config::parse("[output]\nreconnect_wait_ms = -1\n").is_err());
+    }
+
+    #[test]
     fn partial_file_keeps_other_defaults() {
         let config = Config::parse("[input]\nnatural_scroll = true\n").unwrap();
         assert_eq!(config.output.scale, None);
@@ -702,8 +736,13 @@ mod tests {
     #[test]
     fn osd_can_be_turned_off() {
         assert!(Config::default().osd.enabled);
+        assert!(Config::default().osd.desktops);
         let config = Config::parse("[osd]\nenabled = false\n").unwrap();
         assert!(!config.osd.enabled);
+        assert!(config.osd.desktops);
+        let config = Config::parse("[osd]\ndesktops = false\n").unwrap();
+        assert!(config.osd.enabled);
+        assert!(!config.osd.desktops);
     }
 
     #[test]

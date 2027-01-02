@@ -9,8 +9,9 @@
 //! sets any of the three in its own commits, so the table stays through
 //! modesets and the monitor going off and on.
 //!
-//! Waiting for the flip means a write can hold up the event loop for up to
-//! a frame. A fade makes about ten writes over its second, so it can cost a
+//! A flip that never completes would hold up the event loop for seconds, so
+//! [`crate::screens::FrameLoop`] puts a write off while one is under way. The
+//! write itself still takes up to a frame. A fade makes about ten writes over its second, so it can cost a
 //! few frames; the schedule alone writes at most every 30 seconds, and only
 //! when the table changes.
 //!
