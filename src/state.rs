@@ -25,6 +25,7 @@ use smithay::{
         calloop::{
             EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction, RegistrationToken,
             generic::Generic,
+            timer::{TimeoutAction, Timer},
         },
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::{
@@ -72,13 +73,14 @@ use crate::{
     capture::{image_copy::ImageCopyState, screencopy::ScreencopyState},
     config::{Config, KeyboardConfig},
     desktops::Desktops,
+    edid::Identity,
     end_session::EndSession,
     fade::Fade,
     focus::{FocusHistory, WindowId},
     group::Groups,
     handlers::{
-        IdleNotifyState, OutputPowerState, ScreenLock, ToplevelIconManager, VirtualKeyboards,
-        VirtualPointers, WlrForeignToplevelState,
+        IdleNotifyState, OutputManagementState, OutputPowerState, ScreenLock, ToplevelIconManager,
+        VirtualKeyboards, VirtualPointers, WlrForeignToplevelState,
     },
     headless::HeadlessData,
     icon::WindowIcon,
@@ -88,9 +90,11 @@ use crate::{
     logind::Logind,
     night_light::NightLight,
     osd::Osd,
+    output_config::Overrides,
     outputs::{self, OutputInfo},
     overview::Overview,
     panel::Panel,
+    reconnect::{DepartedId, Reconnects},
     screenshot::Screenshots,
     session::ChildEnv,
     share_picker::SharePicker,
@@ -220,6 +224,7 @@ pub struct State {
     /// client cannot undo that by asking again.
     pub shortcuts_revoked: Vec<WlSurface>,
     pub output_power: OutputPowerState,
+    pub output_management: OutputManagementState,
     pub virtual_keyboards: VirtualKeyboards,
     pub virtual_pointers: VirtualPointers,
     pub seat_state: SeatState<State>,
@@ -267,6 +272,11 @@ pub struct State {
     pub osd: Osd,
     pub panel: Panel,
     pub config: Config,
+    /// What display tools changed about the outputs since they were plugged
+    /// in; see [`State::apply_output_layout`].
+    pub output_overrides: Overrides,
+    /// The windows of monitors that may come back in a moment.
+    pub reconnects: Reconnects,
     /// A layer surface that has taken keyboard focus. While set, it keeps
     /// focus over windows.
     pub layer_focus: Option<WlSurface>,
@@ -353,6 +363,7 @@ impl State {
             SecurityContextState::new::<Self, _>(&dh, crate::security::is_privileged);
         let keyboard_shortcuts_inhibit_state = KeyboardShortcutsInhibitState::new::<Self>(&dh);
         let output_power = OutputPowerState::new(&dh);
+        let output_management = OutputManagementState::new(&dh);
         let virtual_keyboards = VirtualKeyboards::new(&dh);
         let virtual_pointers = VirtualPointers::new(&dh);
         let data_device_state = DataDeviceState::new::<Self>(&dh);
@@ -418,6 +429,7 @@ impl State {
             keyboard_shortcuts_inhibit_state,
             shortcuts_revoked: Vec::new(),
             output_power,
+            output_management,
             virtual_keyboards,
             virtual_pointers,
             seat_state,
@@ -445,6 +457,8 @@ impl State {
             osd,
             panel: Panel::default(),
             config,
+            output_overrides: Overrides::new(),
+            reconnects: Reconnects::default(),
             layer_focus: None,
             layer_menu: None,
             screen_lock: ScreenLock::default(),
@@ -471,6 +485,7 @@ impl State {
         self.end_session_after_dispatch();
         self.carry_out_taskbar_requests();
         self.refresh_taskbars();
+        self.refresh_display_tools();
         if let Err(err) = self.display_handle.flush_clients() {
             warn!(%err, "failed to flush clients");
         }
@@ -507,12 +522,72 @@ impl State {
     }
 
     /// Puts a new output into the arrangement. No window moves to it, except
-    /// those left without an output when the last one went away.
-    pub fn add_output(&mut self, output: &Output) {
+    /// those left without an output when the last one went away and those
+    /// that were on this monitor a moment ago.
+    pub fn add_output(&mut self, output: &Output, identity: &Identity) {
         self.cancel_screenshot_overlay();
         self.space.map_output(output, (0, 0));
         self.arrange_outputs();
         self.adopt_windows(output);
+        self.take_back_windows(output, identity);
+    }
+
+    /// Remembers which windows are on `output`, whose monitor was
+    /// disconnected and not just turned off. Called before
+    /// [`State::remove_output`] moves them.
+    pub fn output_unplugged(&mut self, output: &Output, identity: Identity) {
+        if self.config.output.reconnect_wait_ms == 0 {
+            return;
+        }
+        let windows = self.windows.iter().filter(|w| &w.output == output);
+        let windows: Vec<WindowId> = windows.map(|w| w.id).collect();
+        // A monitor that is asleep can disconnect for hours, so the wait
+        // begins when the screens are woken.
+        let awake = !self.screens_asleep();
+        let id = self
+            .reconnects
+            .remember(output.name(), identity, windows, awake);
+        if awake {
+            self.start_reconnect_wait(id);
+        }
+    }
+
+    pub fn start_reconnect_wait(&mut self, id: DepartedId) {
+        let wait = Duration::from_millis(self.config.output.reconnect_wait_ms);
+        let timer = Timer::from_duration(wait);
+        let inserted = self.loop_handle.insert_source(timer, move |_, _, state| {
+            state.reconnects.expire(id);
+            TimeoutAction::Drop
+        });
+        if let Err(err) = inserted {
+            warn!(%err, "failed to time the wait for the monitor to return");
+            self.reconnects.expire(id);
+        }
+    }
+
+    /// Moves the windows back to `output` that were on its monitor when it
+    /// was disconnected. Dialogs go where the window they belong to goes.
+    fn take_back_windows(&mut self, output: &Output, identity: &Identity) {
+        let Some(remembered) = self.reconnects.claim(&output.name(), identity) else {
+            return;
+        };
+        let returning: Vec<WindowId> = self
+            .windows
+            .iter()
+            .filter(|w| &w.output != output)
+            .map(|w| w.id)
+            .filter(|&id| {
+                let ancestors = self.ancestors_of(id);
+                remembered.contains(ancestors.last().unwrap_or(&id))
+            })
+            .collect();
+        info!(
+            output = output.name(),
+            windows = returning.len(),
+            "monitor returned"
+        );
+        self.move_windows(&returning, output);
+        self.refresh_pointer_focus();
     }
 
     /// Takes `output` out of the arrangement and moves its windows to the
@@ -565,7 +640,7 @@ impl State {
             Some((output, area?.loc))
         });
 
-        let positions = outputs::arrange(&infos, &self.config.output.monitor);
+        let positions = outputs::arrange(&infos, &self.output_positions());
         let mut moved = Vec::new();
         for (output, position) in outputs.iter().zip(positions) {
             if self.space.output_geometry(output).map(|geo| geo.loc) == Some(position.into()) {
@@ -605,21 +680,67 @@ impl State {
     /// there.
     fn adopt_windows(&mut self, output: &Output) {
         let known: Vec<Output> = self.space.outputs().cloned().collect();
-        let mut adopted = Vec::new();
-        for window in &mut self.windows {
-            if !known.contains(&window.output) {
-                window.output = output.clone();
-                window.follow_output_scale();
-                adopted.push(window.id);
-            }
-        }
-        if adopted.is_empty() {
+        let orphans = self.windows.iter().filter(|w| !known.contains(&w.output));
+        let orphans: Vec<WindowId> = orphans.map(|w| w.id).collect();
+        self.move_windows(&orphans, output);
+    }
+
+    /// Moves windows to `output` with the layouts they have, keeping the
+    /// stacking order and the focus.
+    fn move_windows(&mut self, ids: &[WindowId], output: &Output) {
+        if ids.is_empty() {
             return;
         }
-        for id in adopted {
+        for window in self.windows.iter_mut().filter(|w| ids.contains(&w.id)) {
+            window.output = output.clone();
+            window.follow_output_scale();
+        }
+        for &id in ids {
             self.apply_layout(id);
         }
         self.centre_floating(output);
+    }
+
+    /// Moves window `id`, on the current desktop, to the output on the right
+    /// or left of its own, if there is one, with the same layout there. Its
+    /// dialogs and its group go along.
+    pub fn move_to_output(&mut self, id: WindowId, right: bool) {
+        let Some(from) = self.window(id).map(|w| w.output.clone()) else {
+            return;
+        };
+        let Some(from) = self.output_rect(&from) else {
+            return;
+        };
+        let (outputs, areas): (Vec<Output>, Vec<Rect>) = self
+            .space
+            .outputs()
+            .filter_map(|output| Some((output.clone(), self.output_rect(output)?)))
+            .unzip();
+        let Some(index) = outputs::beside(from, &areas, right) else {
+            return;
+        };
+        let to = &outputs[index];
+        let moving = self.moving_with(id);
+        self.close_menus_of(&moving);
+        for window in self.windows.iter_mut().filter(|w| moving.contains(&w.id)) {
+            window.output = to.clone();
+            window.follow_output_scale();
+        }
+        for &window in &moving {
+            self.apply_layout(window);
+        }
+        // In front of the windows there, and floating ones centred.
+        for window in self.stacking_order_of(&moving) {
+            self.place_window(window);
+        }
+        info!(window = id.0, output = to.name(), "window moved to output");
+        self.sync_focus();
+        self.refresh_pointer_focus();
+    }
+
+    fn output_rect(&self, output: &Output) -> Option<Rect> {
+        let geo = self.space.output_geometry(output)?;
+        Some(Rect::new(geo.loc.x, geo.loc.y, geo.size.w, geo.size.h))
     }
 
     pub fn next_window_id(&mut self) -> WindowId {
@@ -752,10 +873,9 @@ impl State {
             return;
         };
         let geometry = if window.fullscreen {
-            let Some(geo) = self.space.output_geometry(&window.output) else {
+            let Some(geometry) = self.output_rect(&window.output) else {
                 return;
             };
-            let geometry = Rect::new(geo.loc.x, geo.loc.y, geo.size.w, geo.size.h);
             window.configure_fullscreen(geometry);
             geometry
         } else {
@@ -796,8 +916,8 @@ impl State {
     }
 
     /// Centres the floating windows on `output` that have no parent to
-    /// follow, after the output or the windows moved.
-    fn centre_floating(&mut self, output: &Output) {
+    /// follow, after the output changed or the windows moved.
+    pub fn centre_floating(&mut self, output: &Output) {
         let floating: Vec<(WindowId, Window)> = self
             .windows
             .iter()
@@ -1008,7 +1128,17 @@ impl State {
             Backend::Winit(_) | Backend::Headless(_) => true,
             Backend::Udev(udev) => udev.is_active(),
         };
-        has_screen && self.space.outputs().any(|o| !self.is_powered_off(o))
+        has_screen && self.space.outputs().any(|o| self.shows_picture(o))
+    }
+
+    /// Whether `output` may still show a picture: it is on, or its monitor has
+    /// yet to turn off.
+    pub fn shows_picture(&self, output: &Output) -> bool {
+        let powered_off = self.is_powered_off(output);
+        match &self.backend {
+            Backend::Udev(udev) => udev.shows_picture(output, powered_off),
+            _ => !powered_off,
+        }
     }
 
     /// Finds the layer surface with `surface` as its main surface.
